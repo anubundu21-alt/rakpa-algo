@@ -80,6 +80,7 @@ export default function App() {
   useEffect(() => {
     fetch(`/api/days?index=${index}`).then(async (r) => {
       if (r.status === 401) { const j = await r.json().catch(() => ({})); if (j.error === 'needauth') setNeedPw(true); else setAuth(false); return }
+      if (!r.ok) { const j = await r.json().catch(() => ({})); setErr(j.detail || `Server error ${r.status}`); return }
       const d: string[] = await r.json()
       setDays(d)
       setTs((cur) => cur || `${d[d.length - 1]}T09:15`)

@@ -22,9 +22,13 @@ from . import data as D
 
 ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(ROOT / ".env")
-API_KEY = os.environ["UPSTOX_API_KEY"]
-API_SECRET = os.environ["UPSTOX_API_SECRET"]
-REDIRECT = os.environ["UPSTOX_REDIRECT_URI"]
+REQUIRED_ENV = ["UPSTOX_API_KEY", "UPSTOX_API_SECRET", "UPSTOX_REDIRECT_URI"]
+if os.environ.get("VERCEL"):
+    REQUIRED_ENV += ["R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET", "APP_PASSWORD"]
+MISSING_ENV = [k for k in REQUIRED_ENV if not os.environ.get(k)]
+API_KEY = os.environ.get("UPSTOX_API_KEY", "")
+API_SECRET = os.environ.get("UPSTOX_API_SECRET", "")
+REDIRECT = os.environ.get("UPSTOX_REDIRECT_URI", "")
 DIST = ROOT / "frontend" / "dist"
 YEAR = 365 * 86400
 
@@ -45,6 +49,8 @@ def _auth_token() -> str:
 @app.middleware("http")
 async def _require_password(request: Request, call_next):
     p = request.url.path
+    if MISSING_ENV and p != "/api/meta":
+        return JSONResponse({"error": "config", "detail": "Missing environment variables: " + ", ".join(MISSING_ENV)}, status_code=503)
     protected = p.startswith("/api/") or p in ("/login", "/callback")
     if APP_PASSWORD and protected and p not in ("/api/auth", "/api/meta"):
         if not _hmac.compare_digest(request.cookies.get(_COOKIE, ""), _auth_token()):
@@ -382,6 +388,8 @@ def state(req: StateReq):
 @app.get("/api/meta")
 def meta(request: Request):
     authed = not APP_PASSWORD or _hmac.compare_digest(request.cookies.get(_COOKIE, ""), _auth_token())
+    if MISSING_ENV:
+        return {"needAuth": False, "loggedIn": False, "indices": list(D.INDICES), "missingEnv": MISSING_ENV}
     return {"needAuth": not authed, "loggedIn": authed and D.token() is not None, "indices": list(D.INDICES)}
 
 
