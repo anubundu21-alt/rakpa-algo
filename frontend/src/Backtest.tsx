@@ -52,7 +52,7 @@ const TURTLE: Strategy = {
     long: { lhs: { type: 'candle', field: 'close' }, op: 'crosses_above', rhs: { type: 'dhigh', period: 20 } },
     short: { lhs: { type: 'candle', field: 'close' }, op: 'crosses_below', rhs: { type: 'dlow', period: 20 } },
   }],
-  legs: [{ ...newLeg(), side: 'BUY', optLong: 'CE', optShort: 'PE', expiry: 'WEEKLY', strike: { mode: 'ATM_PT', value: 0 } }],
+  legs: [{ ...newLeg(), side: 'BUY', optLong: 'CE', optShort: 'PE', expiry: 'WEEKLY', strike: { mode: 'ATM_PT', value: 0 }, sl: 30 }], // 30% premium SL = intraday exit; trend stays alive for next day
   trendStop: { on: true, atrPeriod: 20, atrMult: 2, trailDays: 10, carry: true },
   sizing: SZ_FIXED, // 1 lot by default; switch to '% risk of capital' to size by capital
 }
@@ -384,7 +384,7 @@ export default function Backtest() {
                     <label>ATR period (days)<input type="number" min={1} value={t.atrPeriod} onChange={(e) => setT({ atrPeriod: Math.max(1, +e.target.value) })} /></label>
                     <label>Trailing stop: N-day low/high<input type="number" min={1} value={t.trailDays} onChange={(e) => setT({ trailDays: Math.max(1, +e.target.value) })} /></label>
                   </div>
-                  <label className="chk"><input type="checkbox" checked={t.carry} onChange={(e) => setT({ carry: e.target.checked })} /> Flat at square-off, re-enter next morning at start time if the index is still beyond the stop</label>
+                  <label className="chk"><input type="checkbox" checked={t.carry} onChange={(e) => setT({ carry: e.target.checked })} /> Flat at square-off (or after a leg SL/TP), re-enter next morning at start time if the index is still beyond the stop</label>
                   <div className="lgrid">
                     <label>Position size<div className="seg">
                       {([['fixed', 'Fixed lots'], ['risk', '% risk of capital']] as const).map(([k, l]) => <button key={k} className={z.mode === k ? 'onb' : ''} onClick={() => setZ({ mode: k })}>{l}</button>)}

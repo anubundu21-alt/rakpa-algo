@@ -445,6 +445,7 @@ def run(strategy: dict, start: str, end: str) -> dict:
         minute_ts = [r[0] for r in mins]
         px = Prices(und, d)
         realized, cycles, open_pos = 0.0, 0, None
+        reentry_checked = False  # the carried trend is re-checked once, at the start time
 
         def trend_level(tr):
             """(stop, label) for today: the tighter of the fixed ATR stop and the N-day trailing stop."""
@@ -577,7 +578,9 @@ def run(strategy: dict, start: str, end: str) -> dict:
             acct["realized"] += pnl
             acct["hwm"] = max(acct["hwm"], capital + acct["realized"])
             if trend:
-                if carry and reason in ("square-off", "end of data"):
+                # a day exit (square-off, option SL/TP, day limits) keeps the trend alive for tomorrow;
+                # only the trend stop, an exit condition or an opposite signal ends it
+                if carry and (reason in ("square-off", "end of data", "day profit target", "day loss limit") or reason.startswith("leg exit")):
                     trend["carried"] = True
                 else:
                     trend = None
@@ -612,7 +615,7 @@ def run(strategy: dict, start: str, end: str) -> dict:
                     elif l["tp"] and -adverse >= l["tp"]:
                         close_leg(l, ts, f"TP {l['tp']:g}%", l["entry"] * (1 - up * l["tp"] / 100))
                 if all(l["exit"] for l in open_pos["legs"]):
-                    close_position(open_pos, ts, "all legs closed")
+                    close_position(open_pos, ts, "leg exit: " + ", ".join(sorted({l["exit"]["reason"] for l in open_pos["legs"]})))
                     open_pos = None
             if open_pos and trend:
                 lvl, lbl = trend_level(trend)
@@ -637,7 +640,8 @@ def run(strategy: dict, start: str, end: str) -> dict:
                 continue
             # 2) signals
             want = None
-            if trend and trend.get("carried") and not open_pos:  # overnight filter: re-open if still beyond the stop
+            if trend and trend.get("carried") and not open_pos and not reentry_checked:  # overnight filter
+                reentry_checked = True
                 lvl, lbl = trend_level(trend)
                 c = spot_at[ts]
                 if (trend["side"] == "long" and c > lvl) or (trend["side"] == "short" and c < lvl):
@@ -676,6 +680,7 @@ def run(strategy: dict, start: str, end: str) -> dict:
                 else:
                     open_pos = pos
                     cycles += 1
+                    reentry_checked = True
         if open_pos:  # data ended before square-off
             close_position(open_pos, minute_ts[-1], "end of data")
         if trend and not trend.get("carried"):
