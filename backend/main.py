@@ -24,8 +24,10 @@ ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(ROOT / ".env")
 REQUIRED_ENV = ["UPSTOX_API_KEY", "UPSTOX_API_SECRET", "UPSTOX_REDIRECT_URI"]
 if os.environ.get("VERCEL"):
-    REQUIRED_ENV += ["R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET", "APP_PASSWORD"]
+    REQUIRED_ENV += ["R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET"]
 MISSING_ENV = [k for k in REQUIRED_ENV if not os.environ.get(k)]
+if os.environ.get("VERCEL") and not (os.environ.get("APP_USERS") or os.environ.get("APP_PASSWORD")):
+    MISSING_ENV.append("APP_USERS")
 API_KEY = os.environ.get("UPSTOX_API_KEY", "")
 API_SECRET = os.environ.get("UPSTOX_API_SECRET", "")
 REDIRECT = os.environ.get("UPSTOX_REDIRECT_URI", "")
@@ -34,40 +36,82 @@ YEAR = 365 * 86400
 
 app = FastAPI()
 
-# ---------------------------------------------------------------- password protection (set APP_PASSWORD)
+# ---------------------------------------------------------------- user accounts
+# APP_USERS="rakesh:pass1,priya:pass2"   ADMIN_USERS="rakesh"  (admins manage the Upstox connection)
+# Fallback: APP_PASSWORD alone -> one admin account "admin".
 import hashlib as _hl
 import hmac as _hmac
 
-APP_PASSWORD = os.environ.get("APP_PASSWORD", "")
+USERS: dict[str, str] = {}
+for _pair in os.environ.get("APP_USERS", "").split(","):
+    if ":" in _pair:
+        _u, _p = _pair.split(":", 1)
+        USERS[_u.strip().lower()] = _p.strip()
+ADMINS = {a.strip().lower() for a in os.environ.get("ADMIN_USERS", "").split(",") if a.strip()}
+if os.environ.get("APP_PASSWORD"):
+    USERS.setdefault("admin", os.environ["APP_PASSWORD"])
+    ADMINS.add("admin")
+if USERS and not ADMINS:
+    ADMINS.add(next(iter(USERS)))  # first user is admin by default
+AUTH_ON = bool(USERS)
 _COOKIE = "algosim_auth"
+_SECRET = (API_SECRET + os.environ.get("R2_SECRET_ACCESS_KEY", "") + "algosim").encode()
 
 
-def _auth_token() -> str:
-    return _hmac.new((APP_PASSWORD + API_SECRET).encode(), b"algosim-ok", _hl.sha256).hexdigest()
+def _sign(user: str) -> str:
+    # includes the password so changing it logs that user out everywhere
+    mac = _hmac.new(_SECRET, f"{user}|{USERS.get(user, '')}".encode(), _hl.sha256).hexdigest()
+    return f"{user}|{mac}"
+
+
+def current_user(request: Request) -> str | None:
+    if not AUTH_ON:
+        return "local"
+    raw = request.cookies.get(_COOKIE, "")
+    user = raw.split("|", 1)[0]
+    if user in USERS and _hmac.compare_digest(raw, _sign(user)):
+        return user
+    return None
+
+
+def is_admin(user: str | None) -> bool:
+    return user == "local" or (user is not None and user in ADMINS)
 
 
 @app.middleware("http")
-async def _require_password(request: Request, call_next):
+async def _require_login(request: Request, call_next):
     p = request.url.path
     if MISSING_ENV and p != "/api/meta":
-        return JSONResponse({"error": "config", "detail": "Missing environment variables: " + ", ".join(MISSING_ENV)}, status_code=503)
-    protected = p.startswith("/api/") or p in ("/login", "/callback")
-    if APP_PASSWORD and protected and p not in ("/api/auth", "/api/meta"):
-        if not _hmac.compare_digest(request.cookies.get(_COOKIE, ""), _auth_token()):
-            return JSONResponse({"error": "needauth", "detail": "Password required"}, status_code=401)
+        return JSONResponse({"error": "config", "detail": "Server setup incomplete: " + ", ".join(MISSING_ENV)}, status_code=503)
+    user = current_user(request)
+    request.state.user = user
+    open_paths = ("/api/auth", "/api/meta", "/api/logout")
+    if (p.startswith("/api/") or p in ("/login", "/callback")) and p not in open_paths and user is None:
+        return JSONResponse({"error": "needauth", "detail": "Please sign in"}, status_code=401)
+    if p in ("/login", "/callback", "/api/backfill") and not is_admin(user):
+        return JSONResponse({"error": "forbidden", "detail": "Admins only"}, status_code=403)
     return await call_next(request)
 
 
 class AuthReq(BaseModel):
+    username: str = "admin"
     password: str
 
 
 @app.post("/api/auth")
 def auth(req: AuthReq):
-    if not APP_PASSWORD or not _hmac.compare_digest(req.password, APP_PASSWORD):
-        return JSONResponse({"error": "badpassword", "detail": "Wrong password"}, status_code=401)
+    u = req.username.strip().lower()
+    if not AUTH_ON or u not in USERS or not _hmac.compare_digest(req.password, USERS[u]):
+        return JSONResponse({"error": "badpassword", "detail": "Wrong username or password"}, status_code=401)
+    r = JSONResponse({"ok": True, "user": u})
+    r.set_cookie(_COOKIE, _sign(u), max_age=30 * 86400, httponly=True, samesite="lax", secure=D.ON_VERCEL)
+    return r
+
+
+@app.post("/api/logout")
+def logout():
     r = JSONResponse({"ok": True})
-    r.set_cookie(_COOKIE, _auth_token(), max_age=30 * 86400, httponly=True, samesite="lax", secure=D.ON_VERCEL)
+    r.delete_cookie(_COOKIE)
     return r
 
 
@@ -100,7 +144,9 @@ def backfill_status():
 
 
 @app.exception_handler(D.AuthError)
-def _auth(_: Request, e: D.AuthError):
+def _auth(request: Request, e: D.AuthError):
+    if not is_admin(getattr(request.state, "user", None)):
+        return JSONResponse({"error": "nodata", "detail": "Data for this date is not available yet. Please try another date."}, status_code=503)
     return JSONResponse({"error": "auth", "detail": str(e)}, status_code=401)
 
 
@@ -256,9 +302,11 @@ def _forward(und, expiry, contracts, spot, t, d, quotes):
 
 
 @app.post("/api/state")
-def state(req: StateReq):
+def state(req: StateReq, request: Request):
     und = req.index
     if req.live:
+        if not is_admin(getattr(request.state, "user", None)):
+            return JSONResponse({"error": "forbidden", "detail": "Live mode is not available"}, status_code=403)
         return live_state(req)
     d, t, tsn = parse_ts(req.ts, und)
     day0 = D.ist_ts(d, 9, 15)
@@ -285,7 +333,7 @@ def state(req: StateReq):
     fut = None
     fc = D.future_for(und, d)
     if fc:
-        D.ensure([(fc["key"], fc["expired"], date.fromisoformat(fc["expiry"]))], d)
+        D.ensure([(fc["key"], fc["expired"], date.fromisoformat(fc["expiry"]))], d, best_effort=True)
         fv = D.last_values([fc["key"]], t, day0).get(fc["key"])
         if fv:
             fut = {"expiry": fc["expiry"], "price": fv[0]}
@@ -371,26 +419,27 @@ def state(req: StateReq):
                 vol = (vix or 15) / 100
             g = greeks(lF, leg.strike, lT, vol, leg.type)
             legs_out.append({"key": key, "ltp": ltp, "iv": vol, "F": lF, "T": lT, "lot": next(c["lot"] for c in lc if c["key"] == key), **g})
-        except D.AuthError:
-            raise
         except Exception as e:  # noqa: BLE001
-            legs_out.append({"error": str(e)})
+            legs_out.append({"error": "no data" if isinstance(e, D.AuthError) else str(e)})
 
     return {
         "ts": tsn, "day": d.isoformat(), "spot": spot, "vix": vix, "fut": fut,
         "expiries": exps, "expiry": expiry, "F": F, "T": T, "lot": lot,
         "step": strike_step(strikes, spot), "chain": chain, "legs": legs_out, "totalStrikes": len(strikes),
         "pending": pending,
-        "source": "Upstox 1-min historical candles (close of minute); IV & Greeks calculated (Black-76)",
+        "source": "1-minute exchange data (close of minute); IV & Greeks calculated (Black-76)",
     }
 
 
 @app.get("/api/meta")
 def meta(request: Request):
-    authed = not APP_PASSWORD or _hmac.compare_digest(request.cookies.get(_COOKIE, ""), _auth_token())
     if MISSING_ENV:
-        return {"needAuth": False, "loggedIn": False, "indices": list(D.INDICES), "missingEnv": MISSING_ENV}
-    return {"needAuth": not authed, "loggedIn": authed and D.token() is not None, "indices": list(D.INDICES)}
+        return {"needAuth": False, "indices": list(D.INDICES), "missingEnv": MISSING_ENV}
+    user = current_user(request)
+    out = {"needAuth": user is None, "user": user, "isAdmin": is_admin(user), "indices": list(D.INDICES), "authOn": AUTH_ON}
+    if is_admin(user):  # only admins learn about the data connection
+        out["upstoxConnected"] = D.token() is not None
+    return out
 
 
 @app.get("/api/days")

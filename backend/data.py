@@ -244,6 +244,18 @@ def master() -> list[dict]:
     """Active NSE F&O index instruments (refreshed every 6h)."""
     m = kv_get("master", 6 * 3600)
     if m is None:
+        try:
+            m = _master_download()
+            kv_set("master", m)
+        except Exception:  # noqa: BLE001
+            m = kv_get("master")
+            if m is None:
+                raise
+    return m
+
+
+def _master_download() -> list[dict]:
+    if True:  # noqa: SIM108
         r = httpx.get(
             "https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz", timeout=90
         )
@@ -261,16 +273,20 @@ def master() -> list[dict]:
                         "lot": x["lot_size"],
                     }
                 )
-        kv_set("master", m)
-    return m
+        return m
 
 
 def expired_expiries(und: str) -> list[str]:
     k = f"expired_expiries:{und}"
     v = kv_get(k, 12 * 3600)
     if v is None:
-        v = sorted(api("/v2/expired-instruments/expiries", {"instrument_key": INDICES[und]["key"]}) or [])
-        kv_set(k, v)
+        try:
+            v = sorted(api("/v2/expired-instruments/expiries", {"instrument_key": INDICES[und]["key"]}) or [])
+            kv_set(k, v)
+        except (AuthError, ApiError):
+            v = kv_get(k)  # last known list (from R2)
+            if v is None:
+                raise
     return v
 
 
@@ -298,6 +314,11 @@ def option_contracts(und: str, expiry: str) -> list[dict]:
 def _option_contracts(und: str, expiry: str) -> list[dict]:
     k = f"contracts:{und}:{expiry}"
     v = kv_get(k, None if is_expired(und, expiry) else 6 * 3600)
+    if v is None and not is_expired(und, expiry):
+        try:
+            master()
+        except Exception:  # noqa: BLE001
+            v = kv_get(k)
     if v is None:
         if is_expired(und, expiry):
             rows = api(
@@ -332,10 +353,13 @@ def future_for(und: str, d: date) -> dict | None:
         k = f"future:{und}:{e}"
         v = kv_get(k)
         if v is None:
-            rows = api(
-                "/v2/expired-instruments/future/contract",
-                {"instrument_key": INDICES[und]["key"], "expiry_date": e},
-            ) or []
+            try:
+                rows = api(
+                    "/v2/expired-instruments/future/contract",
+                    {"instrument_key": INDICES[und]["key"], "expiry_date": e},
+                ) or []
+            except (AuthError, ApiError):
+                return None
             v = {"key": rows[0]["instrument_key"], "expiry": e, "expired": True} if rows else {}
             kv_set(k, v)
         if v:
@@ -513,7 +537,7 @@ def ensure(items: list[tuple[str, bool, date | None]], d: date, best_effort: boo
     with ThreadPoolExecutor(12) as ex:
         list(ex.map(run, todo))
     for e in errors:
-        if isinstance(e, AuthError):
+        if isinstance(e, AuthError) and not best_effort:
             raise e
     if errors and len(errors) == len(todo) and not best_effort:
         raise errors[0]
@@ -582,7 +606,7 @@ def trading_days(und: str) -> list[str]:
         try:
             v = _trading_days_fetch(und, kv_get(k))
             kv_set(k, v)
-        except ApiError:
+        except (ApiError, AuthError):
             v = kv_get(k)
             if v is None:
                 raise

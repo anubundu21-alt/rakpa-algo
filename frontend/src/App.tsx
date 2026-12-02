@@ -20,7 +20,7 @@ async function post(url: string, body: any, timeoutMs = 30000) {
   try {
     r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: ctl.signal })
   } catch {
-    throw Object.assign(new Error('Upstox is slow to respond — please try again'), { code: 'timeout' })
+    throw Object.assign(new Error('Server is slow to respond — retrying'), { code: 'timeout' })
   } finally { clearTimeout(timer) }
   const j = await r.json()
   if (!r.ok) throw Object.assign(new Error(j.detail || 'error'), { code: j.error, retryAfter: j.retryAfter })
@@ -30,7 +30,44 @@ const loadSaved = (): Saved[] => { try { return JSON.parse(localStorage.getItem(
 
 let nextId = 1
 
+// ---------------------------------------------------------------- sign-in gate
 export default function App() {
+  const [me, setMe] = useState<any>(null)
+  const load = () => fetch('/api/meta').then((r) => r.json()).then(setMe).catch(() => setMe({ error: true }))
+  useEffect(() => { load() }, [])
+  if (!me) return <div className="boot">Loading…</div>
+  if (me.missingEnv) return <div className="boot neg">Server setup incomplete: {me.missingEnv.join(', ')}</div>
+  if (me.needAuth) return <Login onDone={load} />
+  return <Simulator me={me} />
+}
+
+function Login({ onDone }: { onDone: () => void }) {
+  const [u, setU] = useState('')
+  const [p, setP] = useState('')
+  const [err, setErr] = useState('')
+  const [busy, setBusy] = useState(false)
+  const submit = async () => {
+    setBusy(true); setErr('')
+    const r = await fetch('/api/auth', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: u, password: p }) })
+    setBusy(false)
+    if (r.ok) onDone(); else setErr('Wrong username or password')
+  }
+  return (
+    <div className="loginpage">
+      <form className="logincard" onSubmit={(e) => { e.preventDefault(); submit() }}>
+        <div className="brand"><span className="logo">◆</span> AlgoSim</div>
+        <p className="muted">Options backtesting simulator</p>
+        <label>Username<input autoFocus autoComplete="username" value={u} onChange={(e) => setU(e.target.value)} /></label>
+        <label>Password<input type="password" autoComplete="current-password" value={p} onChange={(e) => setP(e.target.value)} /></label>
+        {err && <p className="neg">{err}</p>}
+        <button className="btn blue-solid" type="submit" disabled={busy || !u || !p}>{busy ? 'Signing in…' : 'Sign in'}</button>
+      </form>
+    </div>
+  )
+}
+
+function Simulator({ me }: { me: any }) {
+  const isAdmin = !!me.isAdmin
   const [index, setIndex] = useState('NIFTY')
   const [days, setDays] = useState<string[]>([])
   const [ts, setTs] = useState<string>('')
@@ -42,14 +79,7 @@ export default function App() {
   const [loading, setLoading] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const [auth, setAuth] = useState(true)
-  const [needPw, setNeedPw] = useState(false)
-  const [pw, setPw] = useState('')
-  const [pwErr, setPwErr] = useState('')
-  useEffect(() => { fetch('/api/meta').then((r) => r.json()).then((m) => setNeedPw(!!m.needAuth)).catch(() => {}) }, [])
-  const submitPw = async () => {
-    const r = await fetch('/api/auth', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: pw }) })
-    if (r.ok) { setNeedPw(false); setPwErr(''); location.reload() } else setPwErr('Wrong password')
-  }
+  const logout = () => fetch('/api/logout', { method: 'POST' }).finally(() => location.reload())
   const [playing, setPlaying] = useState(false)
   const [speed, setSpeed] = useState(0)
   const [tab, setTab] = useState<'payoff' | 'strategy' | 'index' | 'both'>('payoff')
@@ -79,7 +109,7 @@ export default function App() {
   // ---- trading days
   useEffect(() => {
     fetch(`/api/days?index=${index}`).then(async (r) => {
-      if (r.status === 401) { const j = await r.json().catch(() => ({})); if (j.error === 'needauth') setNeedPw(true); else setAuth(false); return }
+      if (r.status === 401) { const j = await r.json().catch(() => ({})); if (j.error === 'needauth') location.reload(); else if (isAdmin) setAuth(false); else setErr(j.detail || 'Data not available'); return }
       if (!r.ok) { const j = await r.json().catch(() => ({})); setErr(j.detail || `Server error ${r.status}`); return }
       const d: string[] = await r.json()
       setDays(d)
@@ -114,11 +144,11 @@ export default function App() {
       })
       .catch((e) => {
         if (id !== reqId.current) return
-        if (e.code === 'needauth') { setNeedPw(true); return }
-        if (e.code === 'auth') { setAuth(false); return }
+        if (e.code === 'needauth') { location.reload(); return }
+        if (e.code === 'auth' && isAdmin) { setAuth(false); return }
         if (e.code === 'ratelimit' || e.code === 'timeout') {
           const wait = Math.min(e.retryAfter || 5, 60)
-          setErr(`Upstox busy — retrying in ${wait}s`)
+          setErr(`Data server busy — retrying in ${wait}s`)
           setTimeout(() => { if (id === reqId.current) setNonce((n) => n + 1) }, wait * 1000)
           return
         }
@@ -254,6 +284,10 @@ export default function App() {
             <div className="bfbar"><div style={{ width: `${bf.pct}%` }} /></div>
           </div>
         )}
+        <div className="who">
+          {isAdmin && me.authOn !== false && <a className={`conn ${me.upstoxConnected ? 'ok' : 'off'}`} href="/login" title="Admin only: data connection (log in each morning)">{me.upstoxConnected ? '● Data feed connected' : '○ Connect data feed'}</a>}
+          {me.authOn && <><span className="muted">{me.user}</span><button className="ghost" onClick={logout}>Sign out</button></>}
+        </div>
         <div className="status">{loading ? <span className="spin">Loading data…</span> : filling ? <span className="spin soft">Filling strikes…</span> : err ? <span className="neg">{err}</span> : <span className="dot" />}</div>
       </header>
 
@@ -285,7 +319,7 @@ export default function App() {
           {legs.length > 0 && <button className="btn red" onClick={() => { setLegs([]); setTab('payoff') }}>Reset/New</button>}
         </div>
         <div className="play">
-          <button className={`btn live ${live ? 'on' : ''}`} onClick={goLive} title="Live prices & Greeks from Upstox option chain API">● Live</button>
+          {isAdmin && <button className={`btn live ${live ? 'on' : ''}`} onClick={goLive} title="Live prices & Greeks">● Live</button>}
           <button className={`btn ${playing ? 'blue-solid' : 'blue'}`} disabled={live} onClick={() => setPlaying((p) => !p)}>{playing ? '❚❚ Pause' : '▶ Autoplay'}</button>
           <select value={speed} onChange={(e) => setSpeed(+e.target.value)}>
             {SPEEDS.map((s, i) => <option key={i} value={i}>{s.label}</option>)}
@@ -390,23 +424,13 @@ export default function App() {
         </section>
       </main>
 
-      {needPw && (
-        <div className="overlay">
-          <form className="dialog" onSubmit={(e) => { e.preventDefault(); submitPw() }}>
-            <h3>AlgoSim</h3>
-            <p>Enter the app password</p>
-            <input type="password" autoFocus value={pw} onChange={(e) => setPw(e.target.value)} className="pw" />
-            {pwErr && <p className="neg">{pwErr}</p>}
-            <button className="btn blue-solid" type="submit">Unlock</button>
-          </form>
-        </div>
-      )}
-      {!needPw && !auth && (
+      {isAdmin && !auth && (
         <div className="overlay">
           <div className="dialog">
-            <h3>Upstox login needed</h3>
-            <p>Your Upstox session is missing or expired (tokens reset every morning).</p>
-            <a className="btn blue-solid" href="/login">Login with Upstox</a>
+            <h3>Data feed not connected (admin)</h3>
+            <p>The Upstox session is missing or expired (it resets every morning). Users can still use stored history.</p>
+            <a className="btn blue-solid" href="/login">Connect Upstox</a>
+            <button className="ghost" onClick={() => setAuth(true)}>Later</button>
           </div>
         </div>
       )}
@@ -437,11 +461,11 @@ function Chain({ st, onAdd, greeks }: { st: SimState; onAdd: (s: 'B' | 'S', t: '
               <tr key={r.strike} className={r.strike === atm ? 'atm' : ''}>
                 {greeks && <G c={r.ce} itm={itmC} order="ce" />}
                 <td className={itmC ? 'itm' : ''}>{r.ce?.delta ?? '—'}</td>
-                <td className={`l ${itmC ? 'itm' : ''} cell`}>{r.ce ? <>{stale(r.ce)}{inr(r.ce.ltp)}</> : <span className="nodata" title="No Upstox trades for this contract up to this time">—</span>}{bs('CE', r.strike)}</td>
+                <td className={`l ${itmC ? 'itm' : ''} cell`}>{r.ce ? <>{stale(r.ce)}{inr(r.ce.ltp)}</> : <span className="nodata" title="No trades in this contract up to this time">—</span>}{bs('CE', r.strike)}</td>
                 <td className={`r ${itmC ? 'itm' : ''}`}><div className="oibar ce" style={{ width: `${((r.ce?.oi || 0) / maxOI) * 100}%` }} /></td>
                 <td className="c"><span className="strike">{r.strike}</span></td>
                 <td className={`l ${itmP ? 'itm' : ''}`}><div className="oibar pe" style={{ width: `${((r.pe?.oi || 0) / maxOI) * 100}%` }} /></td>
-                <td className={`r ${itmP ? 'itm' : ''} cell`}>{bs('PE', r.strike)}{r.pe ? <>{stale(r.pe)}{inr(r.pe.ltp)}</> : <span className="nodata" title="No Upstox trades for this contract up to this time">—</span>}</td>
+                <td className={`r ${itmP ? 'itm' : ''} cell`}>{bs('PE', r.strike)}{r.pe ? <>{stale(r.pe)}{inr(r.pe.ltp)}</> : <span className="nodata" title="No trades in this contract up to this time">—</span>}</td>
                 <td className={itmP ? 'itm' : ''}>{r.pe?.delta ?? '—'}</td>
                 {greeks && <G c={r.pe} itm={itmP} order="pe" />}
               </tr>
@@ -517,7 +541,7 @@ function Stats({ calc }: { calc: any }) {
     <div className="stats">
       <div><label>P&L</label><div className={`pill ${current >= 0 ? 'pos' : 'neg'}`}>{inr(current)}{pct(current)}</div></div>
       <div className="margin">
-        <label>Margin required <i title={calc.mi ? `SPAN ${inr(calc.mi.span, 0)} + Exposure ${inr(calc.mi.exposure, 0)} + Premium paid ${inr(calc.mi.buyPremium, 0)}\nWith sold-premium credit (Upstox final): ${inr(calc.mi.withCredit, 0)}\nModel calibrated to Upstox margin API (NSE SPAN-style)` : ''}>ⓘ</i></label>
+        <label>Margin required <i title={calc.mi ? `SPAN ${inr(calc.mi.span, 0)} + Exposure ${inr(calc.mi.exposure, 0)} + Premium paid ${inr(calc.mi.buyPremium, 0)}\nWith sold-premium credit (final): ${inr(calc.mi.withCredit, 0)}\nNSE SPAN-style model calibrated to broker margins` : ''}>ⓘ</i></label>
         <b>{inr(margin)}</b>
         {calc.mi && <div className="msub">SPAN {inr(calc.mi.span, 0)} · Exp {inr(calc.mi.exposure, 0)} · Prem {inr(calc.mi.buyPremium, 0)}<br />After premium credit: {inr(calc.mi.withCredit, 0)}</div>}
       </div>

@@ -165,3 +165,14 @@ tr:hover .bs { display: inline-flex; }
 .bfbar { height: 4px; background: #eef0f3; border-radius: 2px; margin-top: 3px; overflow: hidden; }
 .bfbar > div { height: 100%; background: var(--blue); }
 .pw { width: 100%; padding: 8px; border: 1px solid var(--line); border-radius: 6px; margin-bottom: 10px; }
+.boot { display: grid; place-items: center; height: 100%; color: var(--muted); }
+.loginpage { min-height: 100%; display: grid; place-items: center; background: var(--bg); padding: 16px; }
+.logincard { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 28px; width: 100%; max-width: 360px; display: flex; flex-direction: column; gap: 12px; box-shadow: 0 10px 30px rgba(0,0,0,.06); }
+.logincard .brand { font-size: 24px; }
+.logincard p { margin: 0; }
+.logincard label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+.logincard input { padding: 9px 10px; border: 1px solid var(--line); border-radius: 6px; font-size: 14px; color: var(--text); }
+.logincard .btn { padding: 10px; font-size: 14px; }
+.who { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.conn { text-decoration: none; font-size: 11px; padding: 3px 8px; border-radius: 10px; }
+.conn.ok { color: var(--green); background: #ecfdf3; } .conn.off { color: #b45309; background: #fff7ed; }
