@@ -137,7 +137,7 @@ def _plan():
     for und in UNDERLYINGS:
         hl = _daily_ranges(und)
         lst = []
-        exps = [e for e in D.all_expiries(und) if START.isoformat() <= e <= (today + timedelta(days=35)).isoformat()]
+        exps = [e for e in D.all_expiries(und) if START.isoformat() <= e <= (today + timedelta(days=MONTHLY_DAYS + 5)).isoformat()]
         allx = D.all_expiries(und)
         for e in sorted(exps, reverse=True):
             ed = date.fromisoformat(e)
@@ -154,6 +154,9 @@ def _plan():
                 continue
             lo, hi = min(v[0] for v in vals), max(v[1] for v in vals)
             lst.append((und, e, ed, lo, hi, first))
+        # monthly expiries first (positional strategies need them most), each group newest first
+        mset = {x for x in allx if not any(y[:7] == x[:7] and y > x for y in allx)}
+        lst.sort(key=lambda t: (t[1] not in mset, -date.fromisoformat(t[1]).toordinal()))
         per_und[und] = lst
     # interleave NIFTY / BANKNIFTY, newest first
     opt = []

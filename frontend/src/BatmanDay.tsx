@@ -41,6 +41,8 @@ export default function BatmanDay() {
   const [exitTime, setExitTime] = useState<string>(load('exitTime', '15:00'))
   const [holdDays, setHoldDays] = useState<number>(load('holdDays', 1))
   const [res, setRes] = useState<any>(null)
+  const [weekly, setWeekly] = useState<boolean>(load('weekly', false))
+  useEffect(() => save('weekly', weekly), [weekly])
   const req = useRef(0) // only the latest request may update the page
   const prevDte = useRef<number | null>(null)
 
@@ -64,6 +66,7 @@ export default function BatmanDay() {
     setExps(null); setSetup(null); setRes(null); setErr('')
     fetch(`/api/pos/expiries?index=${index}&date=${day}&min_dte=${minDte}`).then((r) => r.json()).then((x: Exp[]) => {
       if (id !== req.current) return
+      x = x.filter((e) => weekly || e.monthly)
       setExps({ day, list: x })
       // keep the expiry if still listed; else the ready one closest to the previous days-to-expiry (or the minimum)
       const want = prevDte.current ?? minDte
@@ -73,7 +76,7 @@ export default function BatmanDay() {
       setExpiry(best?.expiry || '')
     }).catch(() => setErr('Could not load expiries'))
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [index, day, minDte, days.length])
+  }, [index, day, minDte, days.length, weekly])
 
   // step 2: strikes + pre-filled legs (by delta) — reloads whenever date, expiry or entry time changes
   const loadLegs = async (fixed?: Leg[]) => {
@@ -155,7 +158,8 @@ export default function BatmanDay() {
         </div>
         {day && days.length > 0 && !days.includes(day) && <p className="neg">{fmtDay(day)} is not a trading day — pick another date.</p>}
         {list.length > 0 && <>
-          <div className="muted small">Expiry ({readyCount} of {list.length} have prices for {fmtDay(day)}):</div>
+          <div className="hrow"><span className="muted small">{weekly ? 'Expiry' : 'Monthly expiry'} ({readyCount} of {list.length} have prices for {fmtDay(day)}):</span>
+            <label className="chk small"><input type="checkbox" checked={weekly} onChange={(e) => setWeekly(e.target.checked)} /> show weekly expiries too</label></div>
           <div className="expchips">
             {list.map((e) => (
               <button key={e.expiry} className={`${e.expiry === expiry ? 'on' : ''} ${e.ready === false ? 'notready' : ''}`}
