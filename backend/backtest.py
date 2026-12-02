@@ -496,12 +496,14 @@ def run(strategy: dict, start: str, end: str) -> dict:
                 if not p:
                     return None, f"no price for {opt} {k:g} {exp} at {fmt(ts)}"
                 lot = next((c["lot"] for c in cons if c["key"] == key), 1)
-                if risk_sizing and new_trend.get("lots") is None:  # options: risk counted as 1 point per index point (upper bound)
-                    risk_pts = abs(spot(ts) - stop_lvl)
+                side_ = lc.get("side", "SELL")
+                if risk_sizing and new_trend.get("lots") is None:
+                    # option BUY: the most a lot can lose is its premium; option SELL: index distance to stop (delta 1, upper bound)
+                    per_lot = (p[0] if side_ == "BUY" else abs(spot(ts) - stop_lvl)) * lot
                     budget = acct["hwm"] * risk_pct / 100
-                    mult = int(budget // (risk_pts * lot))
+                    mult = int(budget // per_lot) if per_lot > 0 else 0
                     if mult < 1:
-                        return None, f"{risk_pct:g}% risk = Rs {budget:,.0f} is less than 1 lot risk Rs {risk_pts * lot:,.0f}"
+                        return None, f"{risk_pct:g}% risk = Rs {budget:,.0f} is less than 1 lot risk Rs {per_lot:,.0f}"
                     new_trend["lots"] = mult
                 elif risk_sizing:
                     mult = new_trend["lots"]

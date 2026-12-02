@@ -45,13 +45,14 @@ const BLANK: Strategy = {
 }
 // Turtle breakout, adapted to NSE (IST): daily 20-day high breakout, long only, stop = tighter of 2xATR(20) and 10-day low,
 // flat at 15:15 every day (MIS) and re-entered at 09:16 next day while NIFTY/BANKNIFTY is still above the stop.
+// Traded by BUYING the ATM call of the nearest expiry (a fresh ATM strike is picked at every entry).
 const TURTLE: Strategy = {
   ...BLANK, name: 'Turtle Breakout (20-day high)', interval: '1m', transaction: 'long',
   entry: [{
     long: { lhs: { type: 'candle', field: 'close' }, op: 'crosses_above', rhs: { type: 'dhigh', period: 20 } },
     short: { lhs: { type: 'candle', field: 'close' }, op: 'crosses_below', rhs: { type: 'dlow', period: 20 } },
   }],
-  legs: [{ ...newLeg(), side: 'BUY', optLong: 'FUT', optShort: 'FUT', expiry: 'MONTHLY' }],
+  legs: [{ ...newLeg(), side: 'BUY', optLong: 'CE', optShort: 'PE', expiry: 'WEEKLY', strike: { mode: 'ATM_PT', value: 0 } }],
   trendStop: { on: true, atrPeriod: 20, atrMult: 2, trailDays: 10, carry: true },
   sizing: { mode: 'risk', capital: 2500000, riskPct: 2 },
 }
@@ -394,7 +395,7 @@ export default function Backtest() {
                   <p className="muted small">
                     Stop = the tighter of entry − {t.atrMult}×ATR({t.atrPeriod}) (fixed at entry) and the {t.trailDays}-day low (moves up after each daily close).
                     Checked on every 1-min close of {s.index}. Daily levels use completed days only (no look-ahead).
-                    {z.mode === 'risk' && ` Lots = (${z.riskPct}% of peak equity) ÷ (entry − stop) × lot size, rounded down; trade skipped if below 1 lot.`}
+                    {z.mode === 'risk' && ` Lots = ${z.riskPct}% of peak equity ÷ risk per lot, rounded down (trade skipped if below 1 lot). Risk per lot: option BUY = premium × lot size (the most you can lose); futures / option SELL = (entry − stop) × lot size.`}
                   </p>
                 </>}
               </>)
