@@ -229,13 +229,18 @@ def pick_expiry(und: str, d: date, kind: str) -> str | None:
     return exps[0]
 
 
+def atm_strike(strikes: list[float], spot: float) -> float:
+    """Nearest strike to spot; exactly halfway rounds up (platform convention)."""
+    return min(strikes, key=lambda k: (abs(k - spot), -k))
+
+
 def pick_strike(cons: list[dict], opt: str, spot: float, crit: dict, price_at) -> tuple[float, str] | None:
     """Returns (strike, key) using the real contract list of that expiry."""
     strikes = sorted({c["strike"] for c in cons if c["type"] == opt})
     if not strikes:
         return None
     by = {c["strike"]: c["key"] for c in cons if c["type"] == opt}
-    atm = min(strikes, key=lambda k: abs(k - spot))
+    atm = atm_strike(strikes, spot)
     mode = crit.get("mode", "ATM_PT")
     if mode == "ATM_PT":  # ATM + points (e.g. +100 = 100 points above ATM)
         want = atm + float(crit.get("value", 0))
@@ -246,10 +251,9 @@ def pick_strike(cons: list[dict], opt: str, spot: float, crit: dict, price_at) -
         k = strikes[max(0, min(len(strikes) - 1, i))]
     elif mode == "PREMIUM":  # strike whose premium is closest to the value
         target = float(crit.get("value", 100))
-        near = [k for k in strikes if abs(k - atm) <= 40 * (strikes[1] - strikes[0] if len(strikes) > 1 else 50)]
         best = None
-        for k in near:
-            p = price_at(by[k])
+        for k in strikes:
+            p = price_at(by[k])  # None unless the contract traded earlier the same day
             if p is not None and (best is None or abs(p - target) < abs(best[1] - target)):
                 best = (k, p)
         if not best:
@@ -325,7 +329,8 @@ def run(strategy: dict, start: str, end: str) -> dict:
     # previous-day pivots per bar
     piv_by_day: dict[str, dict | None] = {}
     for i, x in enumerate(seq_days):
-        piv_by_day[x] = pivots(minutes_by_day[seq_days[i - 1]]) if i else None
+        prev = [y for y in seq_days[:i] if date.fromisoformat(y).weekday() < 5 and len(minutes_by_day[y]) >= 300]
+        piv_by_day[x] = pivots(minutes_by_day[prev[-1]]) if prev else None
     day_piv = [piv_by_day[x] for x in bar_day]
     cache: dict[int, list] = {}
     for r in entry_rules + exit_rules:
@@ -371,11 +376,13 @@ def run(strategy: dict, start: str, end: str) -> dict:
                 if crit.get("mode") == "PREMIUM":
                     sp = spot(ts)
                     strikes = sorted({c["strike"] for c in cons if c["type"] == opt})
-                    atm = min(strikes, key=lambda k: abs(k - sp))
-                    step = min((b - a for a, b in zip(strikes, strikes[1:]) if b > a), default=50)
-                    near_keys = [c["key"] for c in cons if c["type"] == opt and abs(c["strike"] - atm) <= 20 * step]
-                    px.load(near_keys, exp)
-                pk = pick_strike(cons, opt, spot(ts), crit, lambda k: (px.at(k, ts) or (None,))[0])
+                    band = [c["key"] for c in cons if c["type"] == opt and abs(c["strike"] - sp) <= 0.15 * sp]
+                    px.load(band, exp)
+
+                def same_day_price(k):
+                    p = px.at(k, ts)
+                    return p[0] if p and p[1] >= px.day0 else None
+                pk = pick_strike(cons, opt, spot(ts), crit, same_day_price)
                 if not pk:
                     return None, f"no strike for {opt} {exp}"
                 k, key = pk
@@ -404,9 +411,9 @@ def run(strategy: dict, start: str, end: str) -> dict:
                     tot += leg_pnl(l, p[0] if p else l["entry"])
             return tot
 
-        def close_leg(l, ts, reason):
+        def close_leg(l, ts, reason, price=None):
             p = px.at(l["key"], ts)
-            l["exit"] = {"price": p[0] if p else l["entry"], "ts": ts, "reason": reason}
+            l["exit"] = {"price": round(price, 2) if price is not None else (p[0] if p else l["entry"]), "ts": ts, "reason": reason}
 
         def close_position(pos, ts, reason):
             nonlocal realized
@@ -416,11 +423,11 @@ def run(strategy: dict, start: str, end: str) -> dict:
             pnl = sum(leg_pnl(l, l["exit"]["price"]) for l in pos["legs"])
             realized += pnl
             day_trades.append({
-                "date": x, "side": pos["side"], "entryTime": fmt(pos["ts"])[11:], "exitTime": fmt(ts)[11:],
+                "date": x, "side": pos["side"], "entryTime": fmt(pos["ts"] + 60)[11:], "exitTime": fmt(ts + 60)[11:],
                 "entrySpot": round(pos["spot"], 2), "exitSpot": round(spot(ts), 2), "entryReason": pos["reason"],
                 "exitReason": reason, "pnl": round(pnl, 2),
                 "legs": [{"opt": l["opt"], "strike": l["strike"], "expiry": l["expiry"], "side": l["side"], "qty": l["qty"],
-                          "entry": l["entry"], "exit": l["exit"]["price"], "exitTime": fmt(l["exit"]["ts"])[11:],
+                          "entry": l["entry"], "exit": l["exit"]["price"], "exitTime": fmt(l["exit"]["ts"] + 60)[11:],
                           "exitReason": l["exit"]["reason"], "stale": l["stale"],
                           "pnl": round(leg_pnl(l, l["exit"]["price"]), 2)} for l in pos["legs"]],
             })
@@ -439,10 +446,11 @@ def run(strategy: dict, start: str, end: str) -> dict:
                         continue
                     chg = (p[0] - l["entry"]) / l["entry"] * 100 if l["entry"] else 0
                     adverse = chg if l["side"] == "SELL" else -chg
-                    if l["sl"] and adverse >= l["sl"]:
-                        close_leg(l, ts, f"SL {l['sl']:g}%")
+                    up = 1 if l["side"] == "SELL" else -1  # direction of an adverse premium move
+                    if l["sl"] and adverse >= l["sl"]:  # fill at the trigger price, like broker SL orders
+                        close_leg(l, ts, f"SL {l['sl']:g}%", l["entry"] * (1 + up * l["sl"] / 100))
                     elif l["tp"] and -adverse >= l["tp"]:
-                        close_leg(l, ts, f"TP {l['tp']:g}%")
+                        close_leg(l, ts, f"TP {l['tp']:g}%", l["entry"] * (1 - up * l["tp"] / 100))
                 if all(l["exit"] for l in open_pos["legs"]):
                     close_position(open_pos, ts, "all legs closed")
                     open_pos = None
@@ -453,6 +461,7 @@ def run(strategy: dict, start: str, end: str) -> dict:
                     open_pos = None
                 stopped = True
                 break
+            mm = mm + 1  # this minute's candle closes at mm+1 (fill time)
             if mm >= t_sq:
                 if open_pos:
                     close_position(open_pos, ts, "square-off")
@@ -463,7 +472,7 @@ def run(strategy: dict, start: str, end: str) -> dict:
             # 2) signals
             want = None
             if mode == "time":
-                if not open_pos and cycles < max_cycles and mm <= t_last_entry and cycles == 0:
+                if not open_pos and cycles < max_cycles and mm <= t_last_entry and (cycles == 0 or s.get("reenter")):
                     want = "time"
             elif ts in closes:
                 i = closes[ts]
@@ -481,7 +490,7 @@ def run(strategy: dict, start: str, end: str) -> dict:
             if want:
                 pos, err = open_position(want if want != "time" else "time", ts, "start time" if want == "time" else "entry signal")
                 if err:
-                    warnings.append(f"{x} {fmt(ts)[11:]}: skipped entry ({err})")
+                    warnings.append(f"{x} {fmt(ts + 60)[11:]}: skipped entry ({err})")
                 else:
                     open_pos = pos
                     cycles += 1

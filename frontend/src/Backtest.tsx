@@ -14,7 +14,7 @@ export type Strategy = {
   name: string; index: string; type: 'indicator' | 'time'; interval: string; chart: string
   startTime: string; squareOff: string; noTradeAfter: string; days: string[]; transaction: string
   join: 'AND' | 'OR'; entry: Pair[]; useExit: boolean; exit: Pair[]; legs: LegCfg[]
-  maxTrades: number; dayProfit: number; dayLoss: number
+  maxTrades: number; dayProfit: number; dayLoss: number; reenter?: boolean
 }
 
 const close: Operand = { type: 'candle', field: 'close' }
@@ -312,6 +312,7 @@ export default function Backtest() {
             </section>
           )}
           <section className="bcard">
+            {s.index === 'BANKNIFTY' && <p className="muted small">BANKNIFTY has monthly expiries only: “Weekly” = current month, “Next weekly” = next month.</p>}
             <div className="hrow"><h4>Strategy legs</h4><button className="btn blue-solid small" onClick={() => up({ legs: [...s.legs, newLeg()] })}>+ Add leg</button></div>
             {s.legs.map((l, i) => (
               <LegEdit key={i} l={l} i={i} type={s.type} set={(nl) => up({ legs: s.legs.map((x, j) => (j === i ? nl : x)) })}
@@ -323,7 +324,10 @@ export default function Backtest() {
             <div className="lgrid">
               <label>Exit day when profit ≥ ₹ (0 = off)<input type="number" min={0} value={s.dayProfit} onChange={(e) => up({ dayProfit: +e.target.value })} /></label>
               <label>Exit day when loss ≥ ₹ (0 = off)<input type="number" min={0} value={s.dayLoss} onChange={(e) => up({ dayLoss: +e.target.value })} /></label>
-              {s.type === 'indicator' && <label>Max trades per day<input type="number" min={1} value={s.maxTrades} onChange={(e) => up({ maxTrades: Math.max(1, +e.target.value) })} /></label>}
+              <label>Max trades per day<input type="number" min={1} value={s.maxTrades} onChange={(e) => up({ maxTrades: Math.max(1, +e.target.value) })} /></label>
+            </div>
+            {s.type === 'time' && <label className="chk"><input type="checkbox" checked={!!s.reenter} onChange={(e) => up({ reenter: e.target.checked })} /> Re-enter after all legs exit (until max trades)</label>}
+            <div>
             </div>
           </section>
           <section className="bcard">
@@ -357,7 +361,7 @@ export default function Backtest() {
             </div>
             <button className="btn green big" disabled={running} onClick={run}>{running ? progress || 'Running…' : '▶ Run backtest'}</button>
             {err && <p className="neg">{err}</p>}
-            <p className="muted small">Signals: index 1-min data → {s.interval} candles. Fills: option 1-min close of the real contract at the signal candle's close. SL/TP checked every minute.</p>
+            <p className="muted small">Signals: index 1-min data → {s.interval} candles. Fills: real contract's price at the moment the signal candle closes (times shown are fill times). SL/TP checked every minute and filled at the trigger price.</p>
           </section>
 
           {st && res && (
