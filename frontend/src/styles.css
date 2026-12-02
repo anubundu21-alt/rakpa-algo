@@ -253,3 +253,7 @@ nav a { cursor: pointer; }
 .tbl.legs input, .tbl.legs select { width: 100%; }
 .profile .kpis.small b { font-size: 13px; }
 .eq.small { height: 160px; }
+
+.simple .sentence { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 0; font-size: 15px; }
+.simple .sentence input[type=number] { width: 70px; }
+.simple .sentence input[type=time], .simple .sentence select { width: auto; }

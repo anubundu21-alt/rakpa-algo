@@ -23,8 +23,8 @@ export const BATMAN: PosStrategy = {
   lots: 1,
   calibrate: { on: true, minPct: 3.5, maxPct: 4.0 },
   exit: {
-    tp: { on: true, mode: 'pct_margin', value: 2 }, sl: { on: true, mode: 'pct_margin', value: 2 },
-    trail: { on: false, mode: 'pct_margin', activate: 2, gap: 1 }, daysBefore: 0, time: '15:15', holdDays: 1,
+    tp: { on: true, mode: 'pct_margin', value: 1 }, sl: { on: true, mode: 'pct_margin', value: 1 },
+    trail: { on: false, mode: 'pct_margin', activate: 2, gap: 1 }, daysBefore: 0, time: '15:00', holdDays: 1,
   },
 }
 
@@ -119,6 +119,8 @@ export default function Positional({ s, setS, header, save, saved, loadSaved, re
   const [res, setRes] = useState<{ trades: any[]; warnings: string[] } | null>(null)
   const [err, setErr] = useState('')
   const [open, setOpen] = useState<number | null>(null)
+  const [adv, setAdv] = useState(false)
+  const unit = (m: Lim['mode']) => (m === 'amount' ? '₹' : m === 'pct_credit' ? '% of centre profit' : '% of margin')
 
   const run = async () => {
     setErr(''); setRes(null); setOpen(null); setRunning(true)
@@ -173,6 +175,34 @@ export default function Positional({ s, setS, header, save, saved, loadSaved, re
       <div className="btcols">
         <div className="btleft">
           {header}
+          <section className="bcard simple">
+            <h4>{daily ? 'Every trading day' : 'Once per monthly expiry'}</h4>
+            <div className="sentence">
+              <span>Index</span>
+              <select value={s.index} onChange={(e) => up({ index: e.target.value })}><option>NIFTY</option><option>BANKNIFTY</option></select>
+              <span>· enter at</span>
+              <input type="time" value={s.entry.time} onChange={(e) => up({ entry: { ...s.entry, time: e.target.value } })} />
+              <span>on the monthly expiry</span>
+              <input type="number" min={1} value={s.entry.dteMin} onChange={(e) => up({ entry: { ...s.entry, dteMin: +e.target.value } })} />
+              <span>–</span>
+              <input type="number" min={1} value={s.entry.dteMax} onChange={(e) => up({ entry: { ...s.entry, dteMax: +e.target.value } })} />
+              <span>days away</span>
+            </div>
+            <div className="sentence">
+              <span className="pos"><b>Close</b> when profit ≥</span>
+              <input type="number" min={0} step={0.5} value={s.exit.tp.value} onChange={(e) => upEx({ tp: { ...s.exit.tp, on: +e.target.value > 0, value: +e.target.value } })} />
+              <span>{unit(s.exit.tp.mode)}</span>
+              <span className="neg">· or loss ≥</span>
+              <input type="number" min={0} step={0.5} value={s.exit.sl.value} onChange={(e) => upEx({ sl: { ...s.exit.sl, on: +e.target.value > 0, value: +e.target.value } })} />
+              <span>{unit(s.exit.sl.mode)}</span>
+              <span>· otherwise at</span>
+              <input type="time" value={s.exit.time} onChange={(e) => upEx({ time: e.target.value })} />
+              <span>{daily ? ((s.exit.holdDays ?? 1) === 1 ? 'the same day' : (s.exit.holdDays ? `on day ${s.exit.holdDays}` : 'on expiry day')) : 'on expiry day'}</span>
+            </div>
+            <p className="muted small">Position: {s.legs.map((l) => `${l.side} ${l.lots * s.lots} × ${l.delta}Δ ${l.type === 'PE' ? 'put' : 'call'}`).join(' + ')} (lots; strikes picked by delta at entry). 0 = rule off.</p>
+            <button className="btn small" onClick={() => setAdv((a) => !a)}>{adv ? '▲ Hide advanced settings' : '▼ Advanced settings (legs, deltas, holding days, trailing SL…)'}</button>
+          </section>
+          {adv && <>
           <section className="bcard">
             <h4>Instrument & entry</h4>
             <div className="lgrid">
@@ -244,6 +274,7 @@ export default function Positional({ s, setS, header, save, saved, loadSaved, re
             <p className="muted small">Checked every minute on the last traded prices of all legs; when a rule is hit, all legs are closed at that minute's prices. No rolling or adjustments.
               “Centre profit” = net credit received = profit at expiry if the index stays between the BUY strikes.</p>
           </section>
+          </>}
           <section className="bcard">
             <h4>Strategy name</h4>
             <div className="hrow"><input className="grow" value={s.name} onChange={(e) => up({ name: e.target.value })} /><button className="btn blue-solid" onClick={save}>Save</button></div>
