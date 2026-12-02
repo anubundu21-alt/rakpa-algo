@@ -1,0 +1,492 @@
+"""Strategy backtester: indicator- or time-based option strategies on NIFTY / BANKNIFTY.
+
+Data used (all real, from R2 / Upstox 1-minute candles):
+  * signals  : index (spot) 1-min OHLC, aggregated to the chosen interval (optionally Heikin Ashi)
+  * prices   : option 1-min close of the exact contract (strike + expiry) on that date
+  * contracts: the contract list that existed for that expiry (real strikes, real lot size)
+
+Execution rules (kept simple and explicit so results can be checked by hand):
+  * a signal is evaluated when an interval candle closes; orders fill at the option's close of that
+    candle's last minute (the price at the moment the candle closes)
+  * SL / TP are checked every minute on the option's 1-min close (intraday OHLC is not stored for
+    options, so an intra-minute spike that reverses within the minute is not seen)
+  * all positions are squared off at the square-off time (MIS / intraday)
+"""
+from __future__ import annotations
+
+import bisect
+import math
+from datetime import date, datetime, timedelta
+
+from . import data as D
+
+INTERVALS = {"1m": 1, "3m": 3, "5m": 5, "10m": 10, "15m": 15, "30m": 30, "1h": 60}
+WEEKDAYS = ["MON", "TUE", "WED", "THU", "FRI"]
+
+
+# ---------------------------------------------------------------- helpers
+def hm(s: str) -> int:
+    h, m = s.split(":")[:2]
+    return int(h) * 60 + int(m)
+
+
+def mins_of(ts: int) -> int:
+    t = datetime.fromtimestamp(ts, D.IST)
+    return t.hour * 60 + t.minute
+
+
+def fmt(ts: int) -> str:
+    return datetime.fromtimestamp(ts, D.IST).strftime("%Y-%m-%d %H:%M")
+
+
+# ---------------------------------------------------------------- candles
+def index_minutes(und: str, d: date) -> list[tuple]:
+    """1-min (ts, o, h, l, c) for the index on trading day d (09:15-15:29)."""
+    key = D.INDICES[und]["key"]
+    D.ensure([(key, False, None)], d)
+    rows = D.series([key], D.ist_ts(d, 9, 15), D.ist_ts(d, 15, 29))[key]
+    return [(r[0], r[1], r[2], r[3], r[4]) for r in rows]
+
+
+def aggregate(minutes: list[tuple], n: int) -> list[dict]:
+    """Group 1-min bars into n-minute bars aligned to 09:15. Each bar knows its last minute's ts."""
+    out: list[dict] = []
+    for ts, o, h, l, c in minutes:
+        day = datetime.fromtimestamp(ts, D.IST).date().isoformat()
+        slot = (mins_of(ts) - (9 * 60 + 15)) // n
+        if out and out[-1]["slot"] == slot and out[-1]["day"] == day:
+            b = out[-1]
+            b["h"], b["l"], b["c"], b["end"] = max(b["h"], h), min(b["l"], l), c, ts
+        else:
+            out.append({"slot": slot, "day": day, "start": ts, "end": ts, "o": o, "h": h, "l": l, "c": c})
+    return out
+
+
+def heikin_ashi(bars: list[dict]) -> list[dict]:
+    out = []
+    for i, b in enumerate(bars):
+        c = (b["o"] + b["h"] + b["l"] + b["c"]) / 4
+        o = (b["o"] + b["c"]) / 2 if i == 0 else (out[-1]["o"] + out[-1]["c"]) / 2
+        out.append({**b, "o": o, "c": c, "h": max(b["h"], o, c), "l": min(b["l"], o, c)})
+    return out
+
+
+# ---------------------------------------------------------------- indicators (TradingView conventions)
+def ema(vals: list[float], n: int) -> list[float | None]:
+    out, k, prev = [], 2 / (n + 1), None
+    for i, v in enumerate(vals):
+        if i + 1 < n:
+            out.append(None)
+            continue
+        prev = sum(vals[i + 1 - n:i + 1]) / n if prev is None else v * k + prev * (1 - k)
+        out.append(prev)
+    return out
+
+
+def sma(vals: list[float], n: int) -> list[float | None]:
+    return [None if i + 1 < n else sum(vals[i + 1 - n:i + 1]) / n for i in range(len(vals))]
+
+
+def rma(vals: list[float], n: int) -> list[float | None]:
+    out, prev = [], None
+    for i, v in enumerate(vals):
+        if i + 1 < n:
+            out.append(None)
+            continue
+        prev = sum(vals[i + 1 - n:i + 1]) / n if prev is None else (prev * (n - 1) + v) / n
+        out.append(prev)
+    return out
+
+
+def rsi(closes: list[float], n: int) -> list[float | None]:
+    gains = [0.0] + [max(closes[i] - closes[i - 1], 0) for i in range(1, len(closes))]
+    losses = [0.0] + [max(closes[i - 1] - closes[i], 0) for i in range(1, len(closes))]
+    ag, al = rma(gains[1:], n), rma(losses[1:], n)
+    out = [None]
+    for g, l in zip(ag, al):
+        out.append(None if g is None else (100.0 if l == 0 else 100 - 100 / (1 + g / l)))
+    return out
+
+
+def supertrend(bars: list[dict], period: int, mult: float) -> list[float | None]:
+    """ta.supertrend: ATR (RMA) on true range, hl2 bands, final-band ratchet."""
+    tr = []
+    for i, b in enumerate(bars):
+        pc = bars[i - 1]["c"] if i else b["c"]
+        tr.append(max(b["h"] - b["l"], abs(b["h"] - pc), abs(b["l"] - pc)))
+    atr = rma(tr, period)
+    out: list[float | None] = []
+    fu = fl = None
+    trend = 1
+    for i, b in enumerate(bars):
+        if atr[i] is None:
+            out.append(None)
+            continue
+        mid = (b["h"] + b["l"]) / 2
+        bu, bl = mid + mult * atr[i], mid - mult * atr[i]
+        pc = bars[i - 1]["c"]
+        fl = bl if fl is None or bl > fl or pc < fl else fl
+        fu = bu if fu is None or bu < fu or pc > fu else fu
+        if out and out[-1] is not None:
+            if trend == 1 and b["c"] < fl:
+                trend = -1
+            elif trend == -1 and b["c"] > fu:
+                trend = 1
+        else:
+            trend = 1 if b["c"] >= mid else -1
+        out.append(fl if trend == 1 else fu)
+    return out
+
+
+def pivots(prev_day: list[tuple]) -> dict[str, float]:
+    h = max(r[2] for r in prev_day)
+    l = min(r[3] for r in prev_day)
+    c = prev_day[-1][4]
+    pp = (h + l + c) / 3
+    return {"PP": pp, "R1": 2 * pp - l, "S1": 2 * pp - h, "R2": pp + (h - l), "S2": pp - (h - l),
+            "R3": h + 2 * (pp - l), "S3": l - 2 * (h - pp), "PDH": h, "PDL": l, "PDC": c}
+
+
+def operand_series(op: dict, bars: list[dict], day_piv: list[dict | None]) -> list[float | None]:
+    t = op.get("type", "candle")
+    field = {"open": "o", "high": "h", "low": "l", "close": "c"}.get(op.get("field", "close"), "c")
+    closes = [b["c"] for b in bars]
+    if t == "candle":
+        return [b[field] for b in bars]
+    if t == "number":
+        return [float(op.get("value", 0))] * len(bars)
+    if t == "ema":
+        return ema([b[field] for b in bars], int(op.get("period", 20)))
+    if t == "sma":
+        return sma([b[field] for b in bars], int(op.get("period", 20)))
+    if t == "rsi":
+        return rsi(closes, int(op.get("period", 14)))
+    if t == "supertrend":
+        return supertrend(bars, int(op.get("period", 7)), float(op.get("mult", 3)))
+    if t == "pivot":
+        lvl = op.get("level", "PP")
+        return [p[lvl] if p else None for p in day_piv]
+    raise ValueError(f"unknown indicator {t}")
+
+
+def describe(op: dict) -> str:
+    t = op.get("type", "candle")
+    if t == "candle":
+        return f"Candle {op.get('field', 'close')}"
+    if t == "number":
+        return str(op.get("value"))
+    if t == "supertrend":
+        return f"SuperTrend({op.get('period', 7)},{op.get('mult', 3)})"
+    if t == "pivot":
+        return f"Pivot {op.get('level', 'PP')}"
+    return f"{t.upper()}({op.get('period')})"
+
+
+def compare(a_prev, a, b_prev, b, op: str) -> bool:
+    if a is None or b is None:
+        return False
+    if op == "above":
+        return a > b
+    if op == "below":
+        return a < b
+    if a_prev is None or b_prev is None:
+        return False
+    if op == "crosses_above":
+        return a_prev <= b_prev and a > b
+    if op == "crosses_below":
+        return a_prev >= b_prev and a < b
+    raise ValueError(op)
+
+
+def eval_rules(rules: list[dict], side: str, series_cache: dict, i: int, joiner: str) -> bool:
+    """rules: [{long:{lhs,op,rhs}, short:{lhs,op,rhs}}]; side: 'long'|'short'."""
+    results = []
+    for r in rules:
+        c = r.get(side)
+        if not c:
+            continue
+        a = series_cache[id(c["lhs"])]
+        b = series_cache[id(c["rhs"])]
+        results.append(compare(a[i - 1] if i else None, a[i], b[i - 1] if i else None, b[i], c["op"]))
+    if not results:
+        return False
+    return all(results) if joiner == "AND" else any(results)
+
+
+# ---------------------------------------------------------------- options
+def pick_expiry(und: str, d: date, kind: str) -> str | None:
+    exps = [e for e in D.all_expiries(und) if e >= d.isoformat()]
+    if not exps:
+        return None
+    if kind == "NEXT_WEEKLY":
+        return exps[1] if len(exps) > 1 else exps[0]
+    if kind == "MONTHLY":
+        allx = D.all_expiries(und)
+        for e in exps:  # last expiry of its month
+            if not any(x[:7] == e[:7] and x > e for x in allx):
+                return e
+        return exps[-1]
+    return exps[0]
+
+
+def pick_strike(cons: list[dict], opt: str, spot: float, crit: dict, price_at) -> tuple[float, str] | None:
+    """Returns (strike, key) using the real contract list of that expiry."""
+    strikes = sorted({c["strike"] for c in cons if c["type"] == opt})
+    if not strikes:
+        return None
+    by = {c["strike"]: c["key"] for c in cons if c["type"] == opt}
+    atm = min(strikes, key=lambda k: abs(k - spot))
+    mode = crit.get("mode", "ATM_PT")
+    if mode == "ATM_PT":  # ATM + points (e.g. +100 = 100 points above ATM)
+        want = atm + float(crit.get("value", 0))
+        k = min(strikes, key=lambda x: abs(x - want))
+    elif mode == "OTM_STEPS":  # n strikes out of the money (negative = in the money)
+        n = int(crit.get("value", 0))
+        i = strikes.index(atm) + (n if opt == "CE" else -n)
+        k = strikes[max(0, min(len(strikes) - 1, i))]
+    elif mode == "PREMIUM":  # strike whose premium is closest to the value
+        target = float(crit.get("value", 100))
+        near = [k for k in strikes if abs(k - atm) <= 40 * (strikes[1] - strikes[0] if len(strikes) > 1 else 50)]
+        best = None
+        for k in near:
+            p = price_at(by[k])
+            if p is not None and (best is None or abs(p - target) < abs(best[1] - target)):
+                best = (k, p)
+        if not best:
+            return None
+        k = best[0]
+    else:
+        raise ValueError(mode)
+    return k, by[k]
+
+
+class Prices:
+    """Minute-close lookup for option contracts on one day (data from R2 / Upstox)."""
+
+    def __init__(self, und: str, d: date):
+        self.und, self.d = und, d
+        self.day0, self.day1 = D.ist_ts(d, 9, 15), D.ist_ts(d, 15, 29)
+        self.rows: dict[str, list] = {}
+
+    def load(self, keys: list[str], expiry: str) -> None:
+        need = [k for k in keys if k not in self.rows]
+        if not need:
+            return
+        ed = date.fromisoformat(expiry)
+        D.ensure([(k, D.is_expired(self.und, expiry), ed) for k in need], self.d, best_effort=True)
+        ser = D.series(need, self.day0 - 6 * 86400, self.day1)
+        for k in need:
+            self.rows[k] = [(r[0], r[4]) for r in ser.get(k, [])]
+
+    def at(self, key: str, ts: int) -> tuple[float, int] | None:
+        """(close, ts_of_that_trade) of the last trade at or before ts."""
+        rows = self.rows.get(key) or []
+        i = bisect.bisect_right(rows, (ts, math.inf)) - 1
+        return (rows[i][1], rows[i][0]) if i >= 0 else None
+
+
+# ---------------------------------------------------------------- engine
+def run(strategy: dict, start: str, end: str) -> dict:
+    s = strategy
+    und = s.get("index", "NIFTY")
+    n = INTERVALS.get(s.get("interval", "5m"), 5)
+    t_start, t_sq = hm(s.get("startTime", "09:16")), hm(s.get("squareOff", "15:15"))
+    t_last_entry = hm(s.get("noTradeAfter", s.get("squareOff", "15:15")))
+    days_ok = set(s.get("days", WEEKDAYS))
+    mode = s.get("type", "indicator")  # indicator | time
+    tx = s.get("transaction", "both")  # both | long | short
+    max_cycles = int(s.get("maxTrades", 1 if mode == "time" else 3) or 1)
+    tgt = float(s.get("dayProfit", 0) or 0)
+    stop = float(s.get("dayLoss", 0) or 0)
+    legs_cfg = s.get("legs", [])
+    entry_rules, exit_rules = s.get("entry", []), s.get("exit", []) if s.get("useExit") else []
+    joiner = s.get("join", "AND")
+
+    all_days = [x for x in D.trading_days(und) if start <= x <= end]
+    if not all_days:
+        return {"trades": [], "days": [], "warnings": ["No trading days in range"]}
+    warm_start = D.trading_days(und)
+    first_i = warm_start.index(all_days[0])
+    warm = warm_start[max(0, first_i - 5):first_i]  # 5 days of history so indicators are ready at 09:15
+
+    # index minutes for warm-up + range
+    minutes_by_day: dict[str, list] = {}
+    for x in warm + all_days:
+        minutes_by_day[x] = index_minutes(und, date.fromisoformat(x))
+    seq_days = [x for x in warm + all_days if minutes_by_day[x]]
+    bars: list[dict] = []
+    bar_day: list[str] = []
+    for x in seq_days:
+        b = aggregate(minutes_by_day[x], n)
+        bars += b
+        bar_day += [x] * len(b)
+    if s.get("chart") == "heikin":
+        bars = heikin_ashi(bars)
+    # previous-day pivots per bar
+    piv_by_day: dict[str, dict | None] = {}
+    for i, x in enumerate(seq_days):
+        piv_by_day[x] = pivots(minutes_by_day[seq_days[i - 1]]) if i else None
+    day_piv = [piv_by_day[x] for x in bar_day]
+    cache: dict[int, list] = {}
+    for r in entry_rules + exit_rules:
+        for side in ("long", "short"):
+            c = r.get(side)
+            if c:
+                for k in ("lhs", "rhs"):
+                    cache[id(c[k])] = operand_series(c[k], bars, day_piv)
+
+    trades, days_out, warnings = [], [], []
+    bar_idx_by_day: dict[str, list[int]] = {}
+    for i, x in enumerate(bar_day):
+        bar_idx_by_day.setdefault(x, []).append(i)
+
+    for x in all_days:
+        d = date.fromisoformat(x)
+        if d.weekday() > 4 or WEEKDAYS[d.weekday()] not in days_ok:
+            continue
+        mins = minutes_by_day.get(x) or []
+        if not mins:
+            warnings.append(f"{x}: no index data")
+            continue
+        spot_at = {r[0]: r[4] for r in mins}
+        minute_ts = [r[0] for r in mins]
+        px = Prices(und, d)
+        realized, cycles, open_pos = 0.0, 0, None
+        day_trades = []
+        stopped = False
+
+        def spot(ts):
+            i = bisect.bisect_right(minute_ts, ts) - 1
+            return mins[max(i, 0)][4]
+
+        def open_position(side: str, ts: int, reason: str):
+            legs = []
+            for lc in legs_cfg:
+                opt = lc.get("opt", "CE") if mode == "time" else (lc.get("optLong", "PE") if side == "long" else lc.get("optShort", "CE"))
+                exp = pick_expiry(und, d, lc.get("expiry", "WEEKLY"))
+                if not exp:
+                    return None, "no expiry"
+                cons = D.option_contracts(und, exp)
+                crit = lc.get("strike", {"mode": "ATM_PT", "value": 0})
+                if crit.get("mode") == "PREMIUM":
+                    sp = spot(ts)
+                    strikes = sorted({c["strike"] for c in cons if c["type"] == opt})
+                    atm = min(strikes, key=lambda k: abs(k - sp))
+                    step = min((b - a for a, b in zip(strikes, strikes[1:]) if b > a), default=50)
+                    near_keys = [c["key"] for c in cons if c["type"] == opt and abs(c["strike"] - atm) <= 20 * step]
+                    px.load(near_keys, exp)
+                pk = pick_strike(cons, opt, spot(ts), crit, lambda k: (px.at(k, ts) or (None,))[0])
+                if not pk:
+                    return None, f"no strike for {opt} {exp}"
+                k, key = pk
+                px.load([key], exp)
+                p = px.at(key, ts)
+                if not p:
+                    return None, f"no price for {opt} {k:g} {exp} at {fmt(ts)}"
+                lot = next((c["lot"] for c in cons if c["key"] == key), 1)
+                qty = int(lc.get("lots", 1)) * lot
+                legs.append({"opt": opt, "strike": k, "expiry": exp, "key": key, "side": lc.get("side", "SELL"),
+                             "qty": qty, "lot": lot, "entry": p[0], "entryTs": ts, "stale": ts - p[1] > 300,
+                             "sl": float(lc.get("sl", 0) or 0), "tp": float(lc.get("tp", 0) or 0), "exit": None})
+            return {"side": side, "ts": ts, "spot": spot(ts), "legs": legs, "reason": reason}, None
+
+        def leg_pnl(l, price):
+            sign = 1 if l["side"] == "BUY" else -1
+            return sign * (price - l["entry"]) * l["qty"]
+
+        def mtm(pos, ts):
+            tot = 0.0
+            for l in pos["legs"]:
+                if l["exit"]:
+                    tot += leg_pnl(l, l["exit"]["price"])
+                else:
+                    p = px.at(l["key"], ts)
+                    tot += leg_pnl(l, p[0] if p else l["entry"])
+            return tot
+
+        def close_leg(l, ts, reason):
+            p = px.at(l["key"], ts)
+            l["exit"] = {"price": p[0] if p else l["entry"], "ts": ts, "reason": reason}
+
+        def close_position(pos, ts, reason):
+            nonlocal realized
+            for l in pos["legs"]:
+                if not l["exit"]:
+                    close_leg(l, ts, reason)
+            pnl = sum(leg_pnl(l, l["exit"]["price"]) for l in pos["legs"])
+            realized += pnl
+            day_trades.append({
+                "date": x, "side": pos["side"], "entryTime": fmt(pos["ts"])[11:], "exitTime": fmt(ts)[11:],
+                "entrySpot": round(pos["spot"], 2), "exitSpot": round(spot(ts), 2), "entryReason": pos["reason"],
+                "exitReason": reason, "pnl": round(pnl, 2),
+                "legs": [{"opt": l["opt"], "strike": l["strike"], "expiry": l["expiry"], "side": l["side"], "qty": l["qty"],
+                          "entry": l["entry"], "exit": l["exit"]["price"], "exitTime": fmt(l["exit"]["ts"])[11:],
+                          "exitReason": l["exit"]["reason"], "stale": l["stale"],
+                          "pnl": round(leg_pnl(l, l["exit"]["price"]), 2)} for l in pos["legs"]],
+            })
+
+        # candle closes of this day (signal checks) mapped by their last minute
+        closes = {bars[i]["end"]: i for i in bar_idx_by_day.get(x, [])}
+        for ts in minute_ts:
+            mm = mins_of(ts)
+            # 1) per-minute risk checks on the open position
+            if open_pos:
+                for l in open_pos["legs"]:
+                    if l["exit"]:
+                        continue
+                    p = px.at(l["key"], ts)
+                    if not p:
+                        continue
+                    chg = (p[0] - l["entry"]) / l["entry"] * 100 if l["entry"] else 0
+                    adverse = chg if l["side"] == "SELL" else -chg
+                    if l["sl"] and adverse >= l["sl"]:
+                        close_leg(l, ts, f"SL {l['sl']:g}%")
+                    elif l["tp"] and -adverse >= l["tp"]:
+                        close_leg(l, ts, f"TP {l['tp']:g}%")
+                if all(l["exit"] for l in open_pos["legs"]):
+                    close_position(open_pos, ts, "all legs closed")
+                    open_pos = None
+            day_now = realized + (mtm(open_pos, ts) if open_pos else 0)
+            if (tgt and day_now >= tgt) or (stop and day_now <= -stop):
+                if open_pos:
+                    close_position(open_pos, ts, "day profit target" if day_now > 0 else "day loss limit")
+                    open_pos = None
+                stopped = True
+                break
+            if mm >= t_sq:
+                if open_pos:
+                    close_position(open_pos, ts, "square-off")
+                    open_pos = None
+                break
+            if mm < t_start:
+                continue
+            # 2) signals
+            want = None
+            if mode == "time":
+                if not open_pos and cycles < max_cycles and mm <= t_last_entry and cycles == 0:
+                    want = "time"
+            elif ts in closes:
+                i = closes[ts]
+                go_long = tx in ("both", "long") and eval_rules(entry_rules, "long", cache, i, joiner)
+                go_short = tx in ("both", "short") and eval_rules(entry_rules, "short", cache, i, joiner)
+                if open_pos:
+                    side = open_pos["side"]
+                    ex = eval_rules(exit_rules, side, cache, i, joiner) if exit_rules else False
+                    flip = (side == "long" and go_short) or (side == "short" and go_long)
+                    if ex or flip:
+                        close_position(open_pos, ts, "exit condition" if ex else "opposite signal")
+                        open_pos = None
+                if not open_pos and cycles < max_cycles and mm <= t_last_entry:
+                    want = "long" if go_long else "short" if go_short else None
+            if want:
+                pos, err = open_position(want if want != "time" else "time", ts, "start time" if want == "time" else "entry signal")
+                if err:
+                    warnings.append(f"{x} {fmt(ts)[11:]}: skipped entry ({err})")
+                else:
+                    open_pos = pos
+                    cycles += 1
+        if open_pos:  # data ended before square-off
+            close_position(open_pos, minute_ts[-1], "end of data")
+        trades += day_trades
+        days_out.append({"date": x, "pnl": round(realized, 2), "trades": len(day_trades), "stopped": stopped})
+    return {"trades": trades, "days": days_out, "warnings": warnings[:200]}

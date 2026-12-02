@@ -444,6 +444,54 @@ def _flush_writeback():
             pass
 
 
+class BacktestReq(BaseModel):
+    strategy: dict
+    start: str
+    end: str
+
+
+@app.post("/api/backtest")
+def backtest(req: BacktestReq, background: BackgroundTasks):
+    from datetime import date as _date
+    from . import backtest as BT
+    a, b = _date.fromisoformat(req.start), _date.fromisoformat(req.end)
+    if b < a or (b - a).days > 62:
+        return JSONResponse({"error": "range", "detail": "Run at most ~2 months per request (the page splits longer ranges)"}, status_code=400)
+    background.add_task(_flush_writeback)
+    try:
+        return BT.run(req.strategy, req.start, req.end)
+    except (ValueError, KeyError) as e:
+        return JSONResponse({"error": "strategy", "detail": f"Strategy problem: {e}"}, status_code=400)
+
+
+def _strategies_path(user: str) -> str:
+    return f"users/{user}/strategies.json"
+
+
+@app.get("/api/strategies")
+def get_strategies(request: Request):
+    user = getattr(request.state, "user", None) or "local"
+    st = D.get_store()
+    if st:
+        data = st.get(_strategies_path(user))
+        return json.loads(data) if data else []
+    return D.kv_get(f"strategies:{user}") or []
+
+
+@app.put("/api/strategies")
+async def put_strategies(request: Request):
+    user = getattr(request.state, "user", None) or "local"
+    items = await request.json()
+    if not isinstance(items, list) or len(json.dumps(items)) > 500_000:
+        return JSONResponse({"error": "bad", "detail": "Invalid strategies"}, status_code=400)
+    st = D.get_store()
+    if st:
+        st.put(_strategies_path(user), json.dumps(items).encode())
+    else:
+        D.kv_set(f"strategies:{user}", items)
+    return {"ok": True, "count": len(items)}
+
+
 @app.get("/api/coverage")
 def coverage(request: Request):
     if not is_admin(getattr(request.state, "user", None)):

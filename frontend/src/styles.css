@@ -182,3 +182,61 @@ tr:hover .bs { display: inline-flex; }
 .covblock td { padding: 2px 6px; }
 .covbar { width: 60%; }
 .covbar > div { height: 8px; background: var(--green); border-radius: 4px; }
+nav a { cursor: pointer; }
+/* ---- strategy backtest */
+.bt { flex: 1; overflow: auto; padding: 8px; }
+.btcols { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(360px, 1fr); gap: 10px; align-items: start; }
+.bcard { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin-bottom: 10px; }
+.bcard h4 { margin: 0 0 10px; font-size: 15px; }
+.bcard.sticky { position: sticky; top: 0; z-index: 3; }
+.chk { display: flex; align-items: center; gap: 8px; margin: 6px 0; cursor: pointer; }
+.chk.top { margin-top: 14px; font-weight: 600; }
+.lgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 10px; margin: 8px 0; }
+.lgrid label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+.lgrid input, .lgrid select, .opnd select, .opnd input, .opsel, .grow { padding: 7px 8px; border: 1px solid var(--line); border-radius: 6px; background: #fff; color: var(--text); font-size: 13px; }
+.seg { display: flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.seg button { flex: 1; border: 0; background: #fff; padding: 7px 6px; font-size: 12px; }
+.seg button.onb { background: var(--blue-soft); color: var(--blue); font-weight: 600; }
+.seg button.ons { background: #fdecec; color: var(--red); font-weight: 600; }
+.seg button:disabled { color: #c0c4cc; cursor: not-allowed; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0; }
+.chips button { border: 1px solid var(--line); background: #fff; border-radius: 6px; padding: 6px 10px; font-size: 12px; }
+.chips button.on { background: var(--blue-soft); border-color: var(--blue); color: var(--blue); }
+.cond { margin: 8px 0; }
+.clabel { font-weight: 600; font-size: 13px; margin-bottom: 4px; }
+.cgrid { display: grid; grid-template-columns: 1fr 150px 1fr; gap: 8px; align-items: start; }
+.opnd .row { display: flex; gap: 6px; }
+.opnd .row > * { min-width: 0; }
+.opnd .row select:first-child { flex: 1; }
+.opnd .row input { width: 64px; }
+.opnd small { color: var(--muted); font-size: 11px; }
+.join { display: flex; justify-content: center; margin: 6px 0; }
+.join button { border: 1px solid var(--line); background: #fff; padding: 5px 16px; }
+.join button.on { background: var(--blue); color: #fff; border-color: var(--blue); }
+.pairs .right, .leg .right { text-align: right; float: none; }
+.btn.small { padding: 5px 10px; font-size: 12px; }
+.btn.big { width: 100%; padding: 11px; font-size: 15px; margin-top: 6px; }
+.btn.green:disabled { opacity: .7; }
+.hrow { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.hrow h4 { margin: 0; }
+.grow { flex: 1; }
+.leg { border: 1px solid #c7d7fb; background: #fbfcff; border-radius: 8px; padding: 10px 12px; margin-top: 10px; }
+.leghead { font-size: 13px; margin-bottom: 4px; }
+.savedlist { margin-top: 10px; display: flex; flex-direction: column; gap: 4px; }
+.savedlist div { display: flex; justify-content: space-between; }
+.savedlist a { color: var(--blue); cursor: pointer; }
+.small { font-size: 11px; }
+.kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.kpis > div { border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
+.kpis label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 3px; }
+.kpis b { font-size: 15px; }
+.eq { height: 240px; margin-top: 10px; }
+.tbl { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+.tbl th, .tbl td { padding: 6px; border-bottom: 1px solid #f1f2f4; text-align: left; }
+.tbl th { color: var(--muted); font-weight: 500; }
+.tbl tr.click { cursor: pointer; }
+.tbl tr.click:hover td { background: #f6f8ff; }
+.tbl tr.detail td { background: #fafbff; font-size: 12px; line-height: 1.7; }
+.tbl small { color: var(--muted); }
+.warn { margin-top: 10px; font-size: 12px; color: #92400e; }
+@media (max-width: 1000px) { .btcols { grid-template-columns: 1fr; } .bcard.sticky { position: static; } .cgrid { grid-template-columns: 1fr; } .kpis { grid-template-columns: repeat(2, 1fr); } }

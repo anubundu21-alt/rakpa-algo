@@ -4,6 +4,7 @@ import {
   legSig, thumbPayoff, toMin, withMin, SOD, EOD,
 } from './lib'
 import { EChart, payoffOption, seriesOption } from './charts'
+import Backtest from './Backtest'
 
 const INDICES = ['NIFTY', 'BANKNIFTY', 'FINNIFTY', 'MIDCPNIFTY']
 const BADGE: Record<string, string> = { NIFTY: '50', BANKNIFTY: 'BN', FINNIFTY: 'FN', MIDCPNIFTY: 'MC' }
@@ -68,6 +69,8 @@ function Login({ onDone }: { onDone: () => void }) {
 
 function Simulator({ me }: { me: any }) {
   const isAdmin = !!me.isAdmin
+  const [page, setPage] = useState<'sim' | 'bt'>(location.hash === '#backtest' ? 'bt' : 'sim')
+  const go = (p: 'sim' | 'bt') => { setPage(p); history.replaceState(null, '', p === 'bt' ? '#backtest' : '#') }
   const [index, setIndex] = useState('NIFTY')
   const [days, setDays] = useState<string[]>([])
   const [ts, setTs] = useState<string>('')
@@ -277,9 +280,8 @@ function Simulator({ me }: { me: any }) {
       <header className="top">
         <div className="brand"><span className="logo">◆</span> AlgoSim</div>
         <nav>
-          <a className="active">Simulator</a>
-          <a className="muted" title="Coming soon">Strategy Builder</a>
-          <a className="muted" title="Coming soon">Backtest</a>
+          <a className={page === 'sim' ? 'active' : ''} onClick={() => go('sim')}>Simulator</a>
+          <a className={page === 'bt' ? 'active' : ''} onClick={() => go('bt')}>Strategy Backtest</a>
         </nav>
         {bf && bf.state !== 'complete' && bf.total > 0 && (
           <div className="bf" title={`Downloading all history into the local database so every date opens instantly.\n${bf.current || ''}\nDB size: ${bf.dbMB} MB${bf.error ? '\n' + bf.error : ''}`}>
@@ -294,6 +296,7 @@ function Simulator({ me }: { me: any }) {
         <div className="status">{loading ? <span className="spin">Loading data…</span> : filling ? <span className="spin soft">Filling strikes…</span> : err ? <span className="neg">{err}</span> : <span className="dot" />}</div>
       </header>
 
+      {page === 'bt' ? <Backtest /> : (<>
       <div className="bar2">
         <div className="idx">
           <span className="badge">{BADGE[index]}</span>
@@ -427,6 +430,7 @@ function Simulator({ me }: { me: any }) {
         </section>
       </main>
 
+      </>)}
       {covOpen && (
         <div className="overlay" onClick={() => setCovOpen(false)}>
           <div className="dialog cov" onClick={(e) => e.stopPropagation()}>
