@@ -91,8 +91,12 @@ def run(s: dict, start: str, end: str) -> dict:
     xh, xm = (int(x) for x in ex.get("time", "15:15").split(":"))
     tdays = D.trading_days(und)
     trades, warnings, days_out = [], [], []
-    intraday = s.get("hold") == "intraday"
-    if intraday:  # a new trade every trading day, closed the same day
+    hold = s.get("hold", "daily")
+    if hold in ("daily", "intraday"):
+        # a new trade every trading day; each one is held up to holdDays trading days (1 = closed the same day)
+        hold_days = 1 if hold == "intraday" else max(0, int(ex.get("holdDays", 1) or 0)) or None
+        max_open = max(0, int(ent.get("maxOpen", 0) or 0))
+        open_until = list((s.get("_state") or {}).get("openUntil", []))  # exit times of trades still open
         months = monthly_expiries(und)
         for x in tdays:
             if not (start <= x <= end) or not D.day_closed(date.fromisoformat(x)) or date.fromisoformat(x).weekday() > 4:
@@ -100,16 +104,23 @@ def run(s: dict, start: str, end: str) -> dict:
             e = next((m for m in months if dmin <= (date.fromisoformat(m) - date.fromisoformat(x)).days <= dmax), None)
             if not e:
                 continue
+            ets = D.ist_ts(date.fromisoformat(x), eh, em)
+            open_until = [u for u in open_until if u > ets]
+            if max_open and len(open_until) >= max_open:
+                days_out.append({"date": x, "pnl": 0, "trades": 0, "skipped": 0, "signals": 1})
+                continue
             try:
                 t = _trade(und, e, date.fromisoformat(e), date.fromisoformat(x), (eh, em), legs_cfg, lots, cal, tp, sl, trail,
-                           0, (xh, xm), tdays, warnings, intraday=True)
+                           0, (xh, xm), tdays, warnings, hold_days=hold_days)
             except Exception as err:  # noqa: BLE001
                 warnings.append(f"{x} ({e}): skipped ({err})")
                 days_out.append({"date": x, "pnl": 0, "trades": 0, "skipped": 1, "signals": 1})
                 continue
             trades.append(t)
-            days_out.append({"date": x, "pnl": t["pnl"], "trades": 1, "signals": 1, "skipped": 0})
-        return {"trades": trades, "days": days_out, "warnings": warnings[:200]}
+            open_until.append(t["exitTs"] if not t.get("open") else 10 ** 12)
+            days_out.append({"date": t["exitDate"], "pnl": t["pnl"], "trades": 1, "signals": 1, "skipped": 0})
+        return {"trades": trades, "days": sorted(days_out, key=lambda r: r["date"]), "warnings": warnings[:200],
+                "state": {"openUntil": open_until}}
 
     for e in monthly_expiries(und):
         ed = date.fromisoformat(e)
@@ -133,7 +144,7 @@ def run(s: dict, start: str, end: str) -> dict:
     return {"trades": trades, "days": sorted(days_out, key=lambda r: r["date"]), "warnings": warnings[:200]}
 
 
-def _trade(und, e, ed, d0, entry_hm, legs_cfg, lots, cal, tp, sl, trail, days_before, exit_hm, tdays, warnings, intraday=False):
+def _trade(und, e, ed, d0, entry_hm, legs_cfg, lots, cal, tp, sl, trail, days_before, exit_hm, tdays, warnings, hold_days=None):
     ts = D.ist_ts(d0, *entry_hm)
     day0 = D.ist_ts(d0, 9, 15)
     idx = _index_minutes(und, d0)
@@ -262,13 +273,17 @@ def _trade(und, e, ed, d0, entry_hm, legs_cfg, lots, cal, tp, sl, trail, days_be
     tr_gap = limit({**trail, "value": trail.get("gap", 1)}, 1) if tr_on else None
 
     # last day: N trading days before expiry (or expiry day)
-    life = [d0.isoformat()] if intraday else [x for x in tdays if d0.isoformat() <= x <= e]
+    life = [x for x in tdays if d0.isoformat() <= x <= e]
     if not life:
         raise ValueError("no trading days to expiry")
-    last_day = life[max(0, len(life) - 1 - days_before)]
+    if hold_days:
+        life = life[:hold_days]
+        last_day = life[-1]
+    else:
+        last_day = life[max(0, len(life) - 1 - days_before)]
     _load([(l["key"], expired, ed) for l in legs],
           [date.fromisoformat(x) for x in life if x <= last_day and D.day_closed(date.fromisoformat(x))])
-    peak, low, exit_info, path = 0.0, 0.0, None, []
+    peak, low, exit_info, path, still_open = 0.0, 0.0, None, [], False
     rows_by_key = {}
     for x in life:
         if x > last_day:
@@ -311,11 +326,15 @@ def _trade(und, e, ed, d0, entry_hm, legs_cfg, lots, cal, tp, sl, trail, days_be
         if not day_close:
             raise ValueError("no prices after entry")
         t_last, mtm, prices = day_close
-        if not intraday and life[-1] < e:  # expiry is in the future: no later data yet
+        data_ended = (len(life) < hold_days and life[-1] < e) if hold_days else life[-1] < e
+        if data_ended or not D.day_closed(date.fromisoformat(last_day)):  # no later data yet
             exit_info = (t_last, prices, f"still open – valued at {_fmt(t_last + 60)[:16]} (expiry {e})", mtm)
+            still_open = True
+        elif hold_days:
+            exit_info = (t_last, prices, f"square-off {exit_hm[0]:02d}:{exit_hm[1]:02d}" if hold_days == 1
+                         else f"held {hold_days} days – square-off {exit_hm[0]:02d}:{exit_hm[1]:02d}", mtm)
         else:
-            exit_info = (t_last, prices, f"square-off {exit_hm[0]:02d}:{exit_hm[1]:02d}" if intraday else
-                         "expiry day exit" if last_day == e else f"time exit ({days_before} day(s) before expiry)", mtm)
+            exit_info = (t_last, prices, "expiry day exit" if last_day == e else f"time exit ({days_before} day(s) before expiry)", mtm)
     t_x, prices, reason, mtm = exit_info
     xs = _last(_index_minutes(und, datetime.fromtimestamp(t_x, D.IST).date()), t_x)
     for l, p in zip(legs, prices):
@@ -329,7 +348,7 @@ def _trade(und, e, ed, d0, entry_hm, legs_cfg, lots, cal, tp, sl, trail, days_be
         "exitSpot": round(xs[4], 2) if xs else None, "expiry": e, "dte": (ed - d0).days,
         "daysHeld": len([x for x in life if x <= _fmt(t_x)[:10]]),
         "entryReason": f"{(ed - d0).days} days to expiry" + (f"; {calib_note}" if calib_note else ""),
-        "exitReason": reason, "pnl": pnl, "margin": margin, "credit": round(credit, 2),
+        "exitReason": reason, "pnl": pnl, "open": still_open, "entryTs": ts, "exitTs": t_x, "margin": margin, "credit": round(credit, 2),
         "creditPct": round(100 * credit / margin, 2) if margin else None,
         "tp": round(tp_amt, 2) if tp_amt else None, "sl": round(sl_amt, 2) if sl_amt else None,
         "maxMtm": round(peak, 2), "minMtm": round(low, 2), "path": path,
