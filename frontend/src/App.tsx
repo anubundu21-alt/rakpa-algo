@@ -438,6 +438,8 @@ function Simulator({ me }: { me: any }) {
             {!cov ? <p className="muted">Checking R2…</p> : cov.error ? <p className="neg">{cov.detail || cov.error}</p> : (
               <>
                 <p className="muted">A day is ready when its index data and nearest-expiry option chain are stored. Updated {cov.generated}.</p>
+                {cov.totalMB != null && <p><b>Total size in R2: {cov.totalMB >= 1000 ? `${(cov.totalMB / 1000).toFixed(2)} GB` : `${cov.totalMB} MB`}</b>
+                  <span className="muted"> · {Object.entries(cov.size || {}).map(([k, v]: any) => `${k.replace('opt/', '')} ${v.mb} MB`).join(' · ')}</span></p>}
                 {Object.entries(cov.indices).map(([und, v]: any) => (
                   <div key={und} className="covblock">
                     <b>{und}: {v.ready}/{v.trading} days ready ({v.pct}%)</b>

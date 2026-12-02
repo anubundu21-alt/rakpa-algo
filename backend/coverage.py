@@ -28,12 +28,22 @@ def compute(max_age: float = 600) -> dict:
     # every option day-file in R2: und -> expiry -> set(days)
     opt: dict[str, dict[str, set]] = defaultdict(lambda: defaultdict(set))
     pag = st.s3.get_paginator("list_objects_v2")
+    size: dict[str, list] = defaultdict(lambda: [0, 0])  # prefix -> [files, bytes]
+    for pre in ("idx/", "kv/", "users/", "private/"):
+        for page in pag.paginate(Bucket=st.bucket, Prefix=pre):
+            for o in page.get("Contents", []):
+                size[pre.rstrip("/")][0] += 1
+                size[pre.rstrip("/")][1] += o["Size"]
     for page in pag.paginate(Bucket=st.bucket, Prefix="opt/"):
         for o in page.get("Contents", []):
+            size["opt/" + o["Key"].split("/")[1]][0] += 1
+            size["opt/" + o["Key"].split("/")[1]][1] += o["Size"]
             parts = o["Key"].split("/")  # opt/UND/EXPIRY/DAY.bin
             if len(parts) == 4 and not parts[2].startswith("FUT"):
                 opt[parts[1]][parts[2]].add(parts[3][:10])
-    out = {"generated": time.strftime("%Y-%m-%d %H:%M"), "indices": {}}
+    out = {"generated": time.strftime("%Y-%m-%d %H:%M"), "indices": {},
+           "size": {k: {"files": v[0], "mb": round(v[1] / 1e6, 1)} for k, v in sorted(size.items())},
+           "totalMB": round(sum(v[1] for v in size.values()) / 1e6, 1)}
     today = D.today_ist().isoformat()
     for und in ("NIFTY", "BANKNIFTY"):
         days = [x for x in (D.kv_get(f"days:{und}") or []) if x >= "2024-10-01" and x <= today]
@@ -73,7 +83,8 @@ def compute(max_age: float = 600) -> dict:
 
 
 def markdown(cov: dict) -> str:
-    lines = [f"### Data in R2 (generated {cov.get('generated')})", ""]
+    lines = [f"### Data in R2 (generated {cov.get('generated')})", "",
+             f"**Total stored: {cov.get('totalMB')} MB** – " + ", ".join(f"{k}: {v['mb']} MB ({v['files']} files)" for k, v in cov.get("size", {}).items()), ""]
     for und, v in cov.get("indices", {}).items():
         lines += [f"**{und}: {v['ready']}/{v['trading']} trading days ready ({v['pct']}%)**", "",
                   "| Month | Ready | Missing days |", "|---|---|---|"]
