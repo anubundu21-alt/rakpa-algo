@@ -438,9 +438,9 @@ def positional(req: BacktestReq, background: BackgroundTasks):
 
 
 @app.get("/api/pos/expiries")
-def pos_expiries(index: str = "NIFTY", date: str = "", min_dte: int = 30):
+def pos_expiries(index: str = "NIFTY", date: str = "", min_dte: int = 0, max_dte: int = 40):
     from . import positional as P
-    return P.expiries_for(index, date, min_dte)
+    return P.expiries_for(index, date, min_dte, max_dte)
 
 
 class PosSetupReq(BaseModel):
@@ -451,6 +451,7 @@ class PosSetupReq(BaseModel):
     legs: list[dict] = []
     lots: int = 1
     fixed: list[dict] | None = None
+    upstox: bool = False  # True = download missing prices from Upstox now (slower)
 
 
 @app.post("/api/pos/setup")
@@ -458,7 +459,7 @@ def pos_setup(req: PosSetupReq, background: BackgroundTasks):
     from . import positional as P
     background.add_task(_flush_writeback)
     try:
-        return P.setup(req.index, req.date, req.time, req.expiry, req.legs, req.lots, req.fixed)
+        return P.setup(req.index, req.date, req.time, req.expiry, req.legs, req.lots, req.fixed, req.upstox)
     except (ValueError, KeyError) as e:
         return JSONResponse({"error": "setup", "detail": str(e)}, status_code=400)
 

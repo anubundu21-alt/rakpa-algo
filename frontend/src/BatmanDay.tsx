@@ -29,11 +29,13 @@ export default function BatmanDay() {
   const [days, setDays] = useState<string[]>([])
   const [day, setDay] = useState<string>(load('day', ''))
   const [time, setTime] = useState<string>(load('time', '09:30'))
-  const [minDte, setMinDte] = useState<number>(load('minDte', 30))
+  const [minDte, setMinDte] = useState<number>(load('minDte2', 0))
+  const [maxDte, setMaxDte] = useState<number>(load('maxDte', 40))
   const [exps, setExps] = useState<{ day: string; list: Exp[] } | null>(null)
   const [expiry, setExpiry] = useState<string>('')
   const [legs, setLegs] = useState<Leg[]>(load('legs', BATMAN_LEGS))
-  const [setup, setSetup] = useState<any>(null)
+  const [setupRaw, setSetup] = useState<any>(null)
+  // only show legs that belong to the current date / expiry / time (never a previous selection)
   const [busy, setBusy] = useState('')
   const [err, setErr] = useState('')
   const [tp, setTp] = useState<Lim>(load('tp', { on: true, mode: 'pct_margin', value: 1 }))
@@ -43,10 +45,12 @@ export default function BatmanDay() {
   const [res, setRes] = useState<any>(null)
   const [weekly, setWeekly] = useState<boolean>(load('weekly', false))
   useEffect(() => save('weekly', weekly), [weekly])
+  const setup = setupRaw && setupRaw._day === day && setupRaw._expiry === expiry && setupRaw._time === time ? setupRaw : null
   const req = useRef(0) // only the latest request may update the page
+  const upNow = useRef(false) // this day/expiry was downloaded from Upstox on request
   const prevDte = useRef<number | null>(null)
 
-  useEffect(() => { save('index', index); save('day', day); save('time', time); save('minDte', minDte); save('legs', legs.map((l) => ({ ...l, strike: 0 }))) }, [index, day, time, minDte, legs])
+  useEffect(() => { save('index', index); save('day', day); save('time', time); save('minDte2', minDte); save('maxDte', maxDte); save('legs', legs.map((l) => ({ ...l, strike: 0 }))) }, [index, day, time, minDte, maxDte, legs])
   useEffect(() => { save('tp', tp); save('sl', sl); save('exitTime', exitTime); save('holdDays', holdDays) }, [tp, sl, exitTime, holdDays])
 
   // trading days (weekday sessions only)
@@ -64,39 +68,45 @@ export default function BatmanDay() {
     if (!day || (days.length && !days.includes(day))) return
     const id = ++req.current
     setExps(null); setSetup(null); setRes(null); setErr('')
-    fetch(`/api/pos/expiries?index=${index}&date=${day}&min_dte=${minDte}`).then((r) => r.json()).then((x: Exp[]) => {
+    fetch(`/api/pos/expiries?index=${index}&date=${day}&min_dte=${minDte}&max_dte=${maxDte}`).then((r) => r.json()).then((x: Exp[]) => {
       if (id !== req.current) return
       x = x.filter((e) => weekly || e.monthly)
       setExps({ day, list: x })
       // keep the expiry if still listed; else the ready one closest to the previous days-to-expiry (or the minimum)
       const want = prevDte.current ?? minDte
-      const pool = x.filter((e) => e.ready !== false) // never auto-pick an expiry without prices
+      const pool = x.some((e) => e.ready !== false) ? x.filter((e) => e.ready !== false) : x // prefer expiries with prices
       const keep = x.find((e) => e.expiry === expiry && e.ready !== false)
       const best = keep || pool.reduce((a: Exp | null, e) => (!a || Math.abs(e.dte - want) < Math.abs(a.dte - want) ? e : a), null)
       setExpiry(best?.expiry || '')
     }).catch(() => setErr('Could not load expiries'))
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [index, day, minDte, days.length, weekly])
+  }, [index, day, minDte, maxDte, days.length, weekly])
 
   // step 2: strikes + pre-filled legs (by delta) — reloads whenever date, expiry or entry time changes
-  const loadLegs = async (fixed?: Leg[]) => {
+  const loadLegs = async (fixed?: Leg[], fromUpstox = false) => {
     if (!day || !expiry || exps?.day !== day) return
+    const e = exps.list.find((x) => x.expiry === expiry)
     const id = ++req.current
-    setErr(''); setRes(null); setBusy(fixed ? 'Updating…' : 'Loading strikes and prices…')
+    setRes(null)
+    if (e?.ready === false && !fromUpstox && !upNow.current) { setSetup(null); setErr(''); setBusy(''); return } // shows the download box
+    setErr(''); setBusy(fromUpstox ? 'Downloading this day from Upstox… (up to 1–2 minutes while the history download is running)' : fixed ? 'Updating…' : 'Loading strikes and prices…')
+    if (fromUpstox) upNow.current = true
     try {
       const j = await post('/api/pos/setup', {
+        upstox: fromUpstox || upNow.current,
         index, date: day, time, expiry, lots: 1,
         legs: legs.map((l) => ({ side: l.side, type: l.type, delta: l.delta, lots: l.lots })),
         fixed: fixed ? fixed.map((l) => ({ side: l.side, type: l.type, strike: l.strike, lots: l.lots, delta: l.delta })) : null,
       })
       if (id !== req.current) return
-      setSetup(j)
+      setSetup({ ...j, _day: day, _expiry: expiry, _time: time })
       if (!fixed) setLegs(legs.map((l, i) => ({ ...l, strike: j.legs[i]?.strike ?? l.strike })))
     } catch (e: any) { if (id === req.current) { setErr(e.message); setSetup(null) } } finally { if (id === req.current) setBusy('') }
   }
   useEffect(() => {
     const e = exps?.list.find((x) => x.expiry === expiry)
     if (e) prevDte.current = e.dte
+    upNow.current = false
     loadLegs()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [expiry, time, exps])
@@ -116,7 +126,7 @@ export default function BatmanDay() {
       const j = await post('/api/pos/run', {
         index, date: day, time, expiry, lots: 1,
         legs: legs.map((l) => ({ side: l.side, type: l.type, strike: l.strike, lots: l.lots, delta: l.delta })),
-        exit: { tp, sl, time: exitTime, holdDays },
+        exit: { tp, sl, time: exitTime, holdDays, upstox: upNow.current },
       })
       if (id === req.current) setRes(j)
     } catch (e: any) { if (id === req.current) setErr(e.message) } finally { if (id === req.current) setBusy('') }
@@ -154,7 +164,13 @@ export default function BatmanDay() {
             </span>
           </label>
           <label>Entry time<input type="time" value={time} onChange={(e) => setTime(e.target.value)} /></label>
-          <label>Min. days to expiry<input type="number" min={1} value={minDte} onChange={(e) => setMinDte(Math.max(1, +e.target.value))} /></label>
+          <label>Days to expiry (from – to)
+            <span className="datebox">
+              <input type="number" min={0} value={minDte} onChange={(e) => setMinDte(Math.max(0, +e.target.value))} />
+              <span>–</span>
+              <input type="number" min={1} value={maxDte} onChange={(e) => setMaxDte(Math.max(1, +e.target.value))} />
+            </span>
+          </label>
         </div>
         {day && days.length > 0 && !days.includes(day) && <p className="neg">{fmtDay(day)} is not a trading day — pick another date.</p>}
         {list.length > 0 && <>
@@ -168,8 +184,9 @@ export default function BatmanDay() {
               </button>
             ))}
           </div>
-          {readyCount === 0 && <p className="warnbox">Prices for expiries {minDte}+ days away are not downloaded yet for this day (the download job is filling them). Try a later date, or lower “Min. days to expiry”.</p>}
+          {readyCount === 0 && <p className="warnbox">None of these expiries has stored prices for {fmtDay(day)} yet — the history download is filling them (monthly expiries first). Pick an expiry and press “Download now”, or try another date.</p>}
         </>}
+        {exps?.day === day && list.length === 0 && <p className="warnbox">No {weekly ? '' : 'monthly '}expiry is {minDte}–{maxDte} days away from {fmtDay(day)}. Widen the range{weekly ? '' : ' or tick “show weekly expiries too”'}.</p>}
       </section>
 
       {/* ---------- 2 */}
@@ -180,7 +197,13 @@ export default function BatmanDay() {
         </div>
         {busy && busy !== 'Backtesting…' && <p className="muted">{busy}</p>}
         {err && !res && <p className="warnbox">{err}</p>}
-        {!setup && !busy && !err && <p className="muted">Pick an expiry above — the Batman legs are filled in automatically.</p>}
+        {!setup && !busy && !err && sel?.ready === false && (
+          <div className="warnbox">Prices for the <b>{fmtExp(expiry)}</b> expiry on {fmtDay(day)} are not in our stored data yet.
+            <div className="hrow" style={{ marginTop: 8 }}><button className="btn blue-solid small" onClick={() => loadLegs(undefined, true)}>⬇ Download now from Upstox</button>
+              <span className="muted small">takes up to 1–2 minutes while the history download is running; after that it is instant</span></div>
+          </div>
+        )}
+        {!setup && !busy && !err && sel?.ready !== false && <p className="muted">Pick an expiry above — the Batman legs are filled in automatically.</p>}
         {setup && <>
           <table className="tbl legs">
             <thead><tr><th>Buy / Sell</th><th>Type</th><th>Strike · price · delta</th><th>Lots</th><th>Qty</th><th>Target Δ</th></tr></thead>

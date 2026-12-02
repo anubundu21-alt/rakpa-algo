@@ -164,7 +164,7 @@ def _select(und, e, ed, d0, entry_hm, legs_cfg, lots, cal, fixed=None, upstox=Fa
     step = min((b - a for a, b in zip(strikes, strikes[1:]) if b > a), default=50)
     band = [c for c in cons if abs(c["strike"] - spot) <= 0.12 * spot]
     if upstox:
-        D.ensure([(c["key"], expired, ed) for c in band if abs(c["strike"] - spot) <= 0.10 * spot], d0, best_effort=True)
+        D.ensure([(c["key"], expired, ed) for c in band if abs(c["strike"] - spot) <= 0.07 * spot], d0, best_effort=True)  # ±7%: covers 10-30 delta up to ~60 days
     else:
         _load([(c["key"], expired, ed) for c in band], [d0])
     ser = D.series([c["key"] for c in band], day0, ts)
@@ -397,13 +397,13 @@ def _trade(und, e, ed, d0, entry_hm, legs_cfg, lots, cal, tp, sl, trail, days_be
 
 
 # ---------------------------------------------------------------- single trade (website: date -> expiry -> legs -> backtest)
-def expiries_for(und: str, day: str, min_dte: int = 30) -> list[dict]:
+def expiries_for(und: str, day: str, min_dte: int = 0, max_dte: int = 40) -> list[dict]:
     """Expiries >= min_dte days away; ready = that day's option prices for the expiry are stored (R2)."""
     from concurrent.futures import ThreadPoolExecutor
     d = date.fromisoformat(day)
     monthly = set(monthly_expiries(und))
     out = [{"expiry": e, "dte": (date.fromisoformat(e) - d).days, "monthly": e in monthly}
-           for e in D.all_expiries(und) if (date.fromisoformat(e) - d).days >= min_dte][:10]
+           for e in D.all_expiries(und) if min_dte <= (date.fromisoformat(e) - d).days <= max_dte][:12]
     st = D.get_store()
     if st:
         with ThreadPoolExecutor(10) as ex:
@@ -420,9 +420,9 @@ def expiries_for(und: str, day: str, min_dte: int = 30) -> list[dict]:
     return out
 
 
-def setup(und: str, day: str, time_s: str, expiry: str, legs_cfg: list[dict], lots: int = 1, fixed=None) -> dict:
+def setup(und: str, day: str, time_s: str, expiry: str, legs_cfg: list[dict], lots: int = 1, fixed=None, upstox=False) -> dict:
     hm = tuple(int(x) for x in time_s.split(":"))
-    sel = _select(und, expiry, date.fromisoformat(expiry), date.fromisoformat(day), hm, legs_cfg, lots, {}, fixed, upstox=True)
+    sel = _select(und, expiry, date.fromisoformat(expiry), date.fromisoformat(day), hm, legs_cfg, lots, {}, fixed, upstox=upstox)
     legs = [{k: l[k] for k in ("opt", "strike", "side", "qty", "entry", "iv", "delta", "tdelta")} for l in sel["legs"]]
     return {"spot": sel["spot"], "F": sel["F"], "T": sel["T"], "lot": sel["lot"], "margin": sel["margin"],
             "credit": round(sel["credit"], 2), "net": {k: round(v, 2) for k, v in sel["net"].items()}, "legs": legs,
@@ -437,6 +437,6 @@ def single(und: str, day: str, time_s: str, expiry: str, legs: list[dict], lots:
     warnings: list[str] = []
     t = _trade(und, expiry, date.fromisoformat(expiry), date.fromisoformat(day), hm, [], lots, {}, ex.get("tp") or {},
                ex.get("sl") or {}, ex.get("trail") or {}, 0, (xh, xm), tdays, warnings, hold_days=hold,
-               fixed=legs, upstox=True, minute_path=True)
+               fixed=legs, upstox=bool(ex.get("upstox")), minute_path=True)
     t["warnings"] = warnings
     return t
