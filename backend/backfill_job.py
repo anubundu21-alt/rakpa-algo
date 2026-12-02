@@ -21,7 +21,7 @@ load_dotenv(D.ROOT / ".env")
 
 def main() -> None:
     if not D.token():
-        sys.exit("No Upstox token in R2 - sign in as admin on the website and click 'Connect data feed' first.")
+        sys.exit("Upstox login failed - check UPSTOX_PIN / UPSTOX_TOTP_SECRET secrets: " + str(D._auto.get("error")))
     D._tl.bg = True
     t0 = time.time()
     ok = False

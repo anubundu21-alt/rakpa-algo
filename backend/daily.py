@@ -17,7 +17,7 @@ load_dotenv(D.ROOT / ".env")
 
 def main() -> None:
     if not D.token():
-        sys.exit("No Upstox token in R2 - log in to the app today, then re-run.")
+        sys.exit("Upstox login failed - check UPSTOX_PIN / UPSTOX_TOTP_SECRET secrets: " + str(D._auto.get("error")))
     today = D.today_ist()
     D._tl.bg = True
     for und in ("NIFTY", "BANKNIFTY"):

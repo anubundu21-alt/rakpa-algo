@@ -111,6 +111,13 @@ _tok_cache: list = [0.0, None]
 
 
 def token() -> str | None:
+    t = _token_raw()
+    if t is None and auto_login():
+        t = _token_raw()
+    return t
+
+
+def _token_raw() -> str | None:
     if not ON_VERCEL and TOKEN_FILE.exists():
         return json.loads(TOKEN_FILE.read_text()).get("access_token")
     st = get_store()
@@ -120,6 +127,51 @@ def token() -> str | None:
             _tok_cache[:] = [time.time(), json.loads(data).get("access_token") if data else None]
         return _tok_cache[1]
     return None
+
+
+# ---- automatic daily login (Upstox TOTP login API) - no browser, no human step
+#      needs UPSTOX_API_KEY, UPSTOX_PIN (6-digit PIN) and UPSTOX_TOTP_SECRET (authenticator secret key)
+_auto = {"last": 0.0, "error": None}
+
+
+def _totp(secret: str, t: float | None = None) -> str:
+    import base64
+    import hashlib
+    import hmac
+    import struct as st_
+    key = base64.b32decode(secret.replace(" ", "").upper() + "=" * (-len(secret.replace(" ", "")) % 8))
+    msg = st_.pack(">Q", int((t or time.time()) // 30))
+    h = hmac.new(key, msg, hashlib.sha1).digest()
+    o = h[-1] & 0x0F
+    return f"{(st_.unpack('>I', h[o:o + 4])[0] & 0x7FFFFFFF) % 1_000_000:06d}"
+
+
+def auto_login_available() -> bool:
+    return all(_os.environ.get(k) for k in ("UPSTOX_API_KEY", "UPSTOX_PIN", "UPSTOX_TOTP_SECRET"))
+
+
+def auto_login() -> bool:
+    """Get a fresh Upstox token with the TOTP login API. Rate-limited to one try per minute."""
+    if not auto_login_available() or time.time() - _auto["last"] < 60:
+        return False
+    _auto["last"] = time.time()
+    try:
+        r = httpx.post(
+            BASE + "/v2/totp-login/authorization/token",
+            headers={"x-api-key": _os.environ["UPSTOX_API_KEY"], "Content-Type": "application/json", "Accept": "application/json"},
+            json={"totp": _totp(_os.environ["UPSTOX_TOTP_SECRET"]), "pin": _os.environ["UPSTOX_PIN"]},
+            timeout=20,
+        )
+        j = r.json()
+        data = j.get("data") or j
+        if r.status_code == 200 and data.get("access_token"):
+            save_token(data)
+            _auto["error"] = None
+            return True
+        _auto["error"] = str(j.get("errors") or j)[:300]
+    except Exception as e:  # noqa: BLE001
+        _auto["error"] = str(e)[:300]
+    return False
 
 
 def save_token(j: dict) -> None:
@@ -211,6 +263,9 @@ def api(path: str, params: dict | None = None):
             headers={"Accept": "application/json", "Authorization": f"Bearer {tok}"},
         )
         if r.status_code == 401:
+            if attempt == 0 and auto_login():
+                tok = token()
+                continue
             raise AuthError("Upstox session expired")
         if r.status_code == 429:
             if attempt == 0:

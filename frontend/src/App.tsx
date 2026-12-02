@@ -109,7 +109,7 @@ function Simulator({ me }: { me: any }) {
   // ---- trading days
   useEffect(() => {
     fetch(`/api/days?index=${index}`).then(async (r) => {
-      if (r.status === 401) { const j = await r.json().catch(() => ({})); if (j.error === 'needauth') location.reload(); else if (isAdmin) setAuth(false); else setErr(j.detail || 'Data not available'); return }
+      if (r.status === 401) { const j = await r.json().catch(() => ({})); if (j.error === 'needauth') location.reload(); else setErr(j.detail || 'Data not available'); return }
       if (!r.ok) { const j = await r.json().catch(() => ({})); setErr(j.detail || `Server error ${r.status}`); return }
       const d: string[] = await r.json()
       setDays(d)
@@ -145,7 +145,7 @@ function Simulator({ me }: { me: any }) {
       .catch((e) => {
         if (id !== reqId.current) return
         if (e.code === 'needauth') { location.reload(); return }
-        if (e.code === 'auth' && isAdmin) { setAuth(false); return }
+        if (e.code === 'auth') { setErr('Data not available for this date yet'); return }
         if (e.code === 'ratelimit' || e.code === 'timeout') {
           const wait = Math.min(e.retryAfter || 5, 60)
           setErr(`Data server busy — retrying in ${wait}s`)
@@ -285,7 +285,6 @@ function Simulator({ me }: { me: any }) {
           </div>
         )}
         <div className="who">
-          {isAdmin && me.authOn !== false && <a className={`conn ${me.upstoxConnected ? 'ok' : 'off'}`} href="/login" title="Admin only: data connection (log in each morning)">{me.upstoxConnected ? '● Data feed connected' : '○ Connect data feed'}</a>}
           {me.authOn && <><span className="muted">{me.user}</span><button className="ghost" onClick={logout}>Sign out</button></>}
         </div>
         <div className="status">{loading ? <span className="spin">Loading data…</span> : filling ? <span className="spin soft">Filling strikes…</span> : err ? <span className="neg">{err}</span> : <span className="dot" />}</div>
@@ -424,16 +423,6 @@ function Simulator({ me }: { me: any }) {
         </section>
       </main>
 
-      {isAdmin && !auth && (
-        <div className="overlay">
-          <div className="dialog">
-            <h3>Data feed not connected (admin)</h3>
-            <p>The Upstox session is missing or expired (it resets every morning). Users can still use stored history.</p>
-            <a className="btn blue-solid" href="/login">Connect Upstox</a>
-            <button className="ghost" onClick={() => setAuth(true)}>Later</button>
-          </div>
-        </div>
-      )}
     </div>
   )
 }
