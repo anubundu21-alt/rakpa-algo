@@ -257,3 +257,9 @@ nav a { cursor: pointer; }
 .simple .sentence { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 0; font-size: 15px; }
 .simple .sentence input[type=number] { width: 70px; }
 .simple .sentence input[type=time], .simple .sentence select { width: auto; }
+
+.seg.big button { padding: 10px 14px; font-size: 14px; }
+.bcard .sentence { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 0; }
+.bcard .sentence input[type=number] { width: 70px; }
+.bcard .sentence input[type=time], .bcard .sentence select { width: auto; }
+.tbl.legs select { min-width: 170px; }

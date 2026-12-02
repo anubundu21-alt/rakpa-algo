@@ -2,6 +2,7 @@
 import { Fragment, useMemo, useState, type ReactNode } from 'react'
 import { EChart, payoffOption } from './charts'
 import { analyse, inr, type PLeg } from './lib'
+import BatmanDay from './BatmanDay'
 
 type PLegCfg = { side: 'BUY' | 'SELL'; type: 'CE' | 'PE'; delta: number; lots: number }
 type Lim = { on: boolean; mode: 'pct_margin' | 'amount' | 'pct_credit'; value: number }
@@ -120,6 +121,16 @@ export default function Positional({ s, setS, header, save, saved, loadSaved, re
   const [err, setErr] = useState('')
   const [open, setOpen] = useState<number | null>(null)
   const [adv, setAdv] = useState(false)
+  const [mode, setMode] = useState<'day' | 'range'>(() => { try { return (localStorage.getItem('algosim.bd.mode') as any) || 'day' } catch { return 'day' } })
+  const pickMode = (m: 'day' | 'range') => { setMode(m); try { localStorage.setItem('algosim.bd.mode', m) } catch { /* ignore */ } }
+  const modeCard = (
+    <section className="bcard">
+      <div className="seg big">
+        <button className={mode === 'day' ? 'onb' : ''} onClick={() => pickMode('day')}>Single day – I pick the date, expiry and strikes</button>
+        <button className={mode === 'range' ? 'onb' : ''} onClick={() => pickMode('range')}>Date range – automatic every day</button>
+      </div>
+    </section>
+  )
   const unit = (m: Lim['mode']) => (m === 'amount' ? '₹' : m === 'pct_credit' ? '% of centre profit' : '% of margin')
 
   const run = async () => {
@@ -170,11 +181,21 @@ export default function Positional({ s, setS, header, save, saved, loadSaved, re
 
   const legEdit = (i: number, p: Partial<PLegCfg>) => up({ legs: s.legs.map((l, j) => (j === i ? { ...l, ...p } : l)) })
 
+  if (mode === 'day') {
+    return (
+      <div className="bt">
+        <div className="btcols"><div className="btleft">{header}{modeCard}</div><div className="btright" /></div>
+        <BatmanDay />
+      </div>
+    )
+  }
+
   return (
     <div className="bt">
       <div className="btcols">
         <div className="btleft">
           {header}
+          {modeCard}
           <section className="bcard simple">
             <h4>{daily ? 'Every trading day' : 'Once per monthly expiry'}</h4>
             <div className="sentence">

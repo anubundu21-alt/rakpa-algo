@@ -146,7 +146,9 @@ def run(s: dict, start: str, end: str) -> dict:
     return {"trades": trades, "days": sorted(days_out, key=lambda r: r["date"]), "warnings": warnings[:200]}
 
 
-def _trade(und, e, ed, d0, entry_hm, legs_cfg, lots, cal, tp, sl, trail, days_before, exit_hm, tdays, warnings, hold_days=None):
+def _select(und, e, ed, d0, entry_hm, legs_cfg, lots, cal, fixed=None, upstox=False):
+    """Entry snapshot + legs. fixed = [{side, type, strike, lots}] uses those strikes as given.
+    upstox=True: data missing in R2 is downloaded from Upstox (single-day setup on the website)."""
     ts = D.ist_ts(d0, *entry_hm)
     day0 = D.ist_ts(d0, 9, 15)
     idx = _index_minutes(und, d0)
@@ -161,7 +163,10 @@ def _trade(und, e, ed, d0, entry_hm, legs_cfg, lots, cal, tp, sl, trail, days_be
     strikes = sorted({c["strike"] for c in cons})
     step = min((b - a for a, b in zip(strikes, strikes[1:]) if b > a), default=50)
     band = [c for c in cons if abs(c["strike"] - spot) <= 0.12 * spot]
-    _load([(c["key"], expired, ed) for c in band], [d0])
+    if upstox:
+        D.ensure([(c["key"], expired, ed) for c in band if abs(c["strike"] - spot) <= 0.10 * spot], d0, best_effort=True)
+    else:
+        _load([(c["key"], expired, ed) for c in band], [d0])
     ser = D.series([c["key"] for c in band], day0, ts)
     quotes, key_of, lot = {}, {}, cons[0]["lot"]
     for c in band:
@@ -194,7 +199,7 @@ def _trade(und, e, ed, d0, entry_hm, legs_cfg, lots, cal, tp, sl, trail, days_be
         return best
 
     chosen = []
-    for lc in legs_cfg:
+    for lc in ([] if fixed else legs_cfg):
         typ, side = lc.get("type", "PE"), lc.get("side", "SELL")
         b = pick(typ, float(lc.get("delta", 16)) / 100)
         if not b:
@@ -222,11 +227,17 @@ def _trade(und, e, ed, d0, entry_hm, legs_cfg, lots, cal, tp, sl, trail, days_be
     def credit_of(ls):
         return sum((1 if l["side"] == "SELL" else -1) * l["qty"] * l["entry"] for l in ls)
 
+    if fixed:
+        chosen = [{"type": f["type"], "side": f["side"], "ratio": int(f.get("lots", 1) or 1), "strike": float(f["strike"]), "tdelta": f.get("delta")}
+                  for f in fixed]
+        for c in chosen:
+            if (c["strike"], c["type"]) not in quotes:
+                raise ValueError(f"{c['strike']:g} {c['type']} did not trade on {d0} before {entry_hm[0]:02d}:{entry_hm[1]:02d}")
     legs = build(chosen)
     if not legs:
         raise ValueError("chosen strike has no price")
     calib_note = ""
-    if cal.get("on"):
+    if cal.get("on") and not fixed:
         lo_pct, hi_pct = float(cal.get("minPct", 3.5)), float(cal.get("maxPct", 4.0))
         best = None
         for n in range(1, 21):  # SELL strikes n strikes beyond their BUY strike, both wings
@@ -263,6 +274,25 @@ def _trade(und, e, ed, d0, entry_hm, legs_cfg, lots, cal, tp, sl, trail, days_be
         l.update({"iv": v, "delta": g["delta"]})
         for k in net:
             net[k] += sign * l["qty"] * g[k]
+    chain = []
+    for k in strikes:
+        row = {"strike": k}
+        for typ in ("CE", "PE"):
+            q = quotes.get((k, typ))
+            if q:
+                v = _iv(q[0], F, k, T, typ)
+                row[typ] = {"ltp": q[0], "delta": round(greeks(F, k, T, v, typ)["delta"], 3) if v else None, "age": ts - q[1]}
+        if len(row) > 1:
+            chain.append(row)
+    return {"ts": ts, "spot": spot, "F": F, "T": T, "legs": legs, "margin": margin, "credit": credit, "mg": mg, "net": net,
+            "lot": lot, "expired": expired, "calib_note": calib_note, "chain": chain, "step": step}
+
+
+def _trade(und, e, ed, d0, entry_hm, legs_cfg, lots, cal, tp, sl, trail, days_before, exit_hm, tdays, warnings,
+           hold_days=None, fixed=None, upstox=False, minute_path=False):
+    sel = _select(und, e, ed, d0, entry_hm, legs_cfg, lots, cal, fixed, upstox)
+    ts, spot, F, T, legs, margin, credit = (sel[k] for k in ("ts", "spot", "F", "T", "legs", "margin", "credit"))
+    mg, net, lot, expired, calib_note = (sel[k] for k in ("mg", "net", "lot", "expired", "calib_note"))
 
     def limit(cfg, default_pct):
         mode, val = cfg.get("mode", "pct_margin"), float(cfg.get("value", default_pct) or 0)
@@ -283,8 +313,13 @@ def _trade(und, e, ed, d0, entry_hm, legs_cfg, lots, cal, tp, sl, trail, days_be
         last_day = life[-1]
     else:
         last_day = life[max(0, len(life) - 1 - days_before)]
-    _load([(l["key"], expired, ed) for l in legs],
-          [date.fromisoformat(x) for x in life if x <= last_day and D.day_closed(date.fromisoformat(x))])
+    held = [date.fromisoformat(x) for x in life if x <= last_day and D.day_closed(date.fromisoformat(x))]
+    if upstox:
+        for dx in held:
+            D.ensure([(l["key"], expired, ed) for l in legs], dx, best_effort=True)
+    else:
+        _load([(l["key"], expired, ed) for l in legs], held)
+    mpath = []
     peak, low, exit_info, path, still_open = 0.0, 0.0, None, [], False
     rows_by_key = {}
     for x in life:
@@ -308,6 +343,8 @@ def _trade(und, e, ed, d0, entry_hm, legs_cfg, lots, cal, tp, sl, trail, days_be
                 prices.append(r[4] if r else l["entry"])
             mtm = sum((1 if l["side"] == "BUY" else -1) * l["qty"] * (p - l["entry"]) for l, p in zip(legs, prices))
             peak, low = max(peak, mtm), min(low, mtm)
+            if minute_path:
+                mpath.append([_fmt(t + 60)[5:16], round(mtm, 2)])
             day_close = (t, mtm, prices)
             reason = None
             if tp_amt is not None and mtm >= tp_amt:
@@ -353,7 +390,37 @@ def _trade(und, e, ed, d0, entry_hm, legs_cfg, lots, cal, tp, sl, trail, days_be
         "exitReason": reason, "pnl": pnl, "open": still_open, "entryTs": ts, "exitTs": t_x, "margin": margin, "credit": round(credit, 2),
         "creditPct": round(100 * credit / margin, 2) if margin else None,
         "tp": round(tp_amt, 2) if tp_amt else None, "sl": round(sl_amt, 2) if sl_amt else None,
-        "maxMtm": round(peak, 2), "minMtm": round(low, 2), "path": path,
+        "maxMtm": round(peak, 2), "minMtm": round(low, 2), "path": path, "minutes": mpath,
         "profile": {"F": F, "T": T, "spot": spot, "lot": lot, "net": {k: round(v, 2) for k, v in net.items()}},
         "legs": out_legs, "premiumPaid": mg["premiumPaid"], "premiumReceived": mg["premiumReceived"],
     }
+
+
+# ---------------------------------------------------------------- single trade (website: date -> expiry -> legs -> backtest)
+def expiries_for(und: str, day: str, min_dte: int = 30) -> list[dict]:
+    d = date.fromisoformat(day)
+    monthly = set(monthly_expiries(und))
+    return [{"expiry": e, "dte": (date.fromisoformat(e) - d).days, "monthly": e in monthly}
+            for e in D.all_expiries(und) if (date.fromisoformat(e) - d).days >= min_dte][:10]
+
+
+def setup(und: str, day: str, time_s: str, expiry: str, legs_cfg: list[dict], lots: int = 1, fixed=None) -> dict:
+    hm = tuple(int(x) for x in time_s.split(":"))
+    sel = _select(und, expiry, date.fromisoformat(expiry), date.fromisoformat(day), hm, legs_cfg, lots, {}, fixed, upstox=True)
+    legs = [{k: l[k] for k in ("opt", "strike", "side", "qty", "entry", "iv", "delta", "tdelta")} for l in sel["legs"]]
+    return {"spot": sel["spot"], "F": sel["F"], "T": sel["T"], "lot": sel["lot"], "margin": sel["margin"],
+            "credit": round(sel["credit"], 2), "net": {k: round(v, 2) for k, v in sel["net"].items()}, "legs": legs,
+            "chain": sel["chain"], "step": sel["step"], "entryTime": _fmt(sel["ts"] + 60)[11:]}
+
+
+def single(und: str, day: str, time_s: str, expiry: str, legs: list[dict], lots: int, ex: dict) -> dict:
+    hm = tuple(int(x) for x in time_s.split(":"))
+    xh, xm = (int(x) for x in ex.get("time", "15:00").split(":"))
+    tdays = D.trading_days(und)
+    hold = max(1, int(ex.get("holdDays", 1) or 1))
+    warnings: list[str] = []
+    t = _trade(und, expiry, date.fromisoformat(expiry), date.fromisoformat(day), hm, [], lots, {}, ex.get("tp") or {},
+               ex.get("sl") or {}, ex.get("trail") or {}, 0, (xh, xm), tdays, warnings, hold_days=hold,
+               fixed=legs, upstox=True, minute_path=True)
+    t["warnings"] = warnings
+    return t

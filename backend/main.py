@@ -437,6 +437,52 @@ def positional(req: BacktestReq, background: BackgroundTasks):
         return JSONResponse({"error": "strategy", "detail": f"Strategy problem: {e}"}, status_code=400)
 
 
+@app.get("/api/pos/expiries")
+def pos_expiries(index: str = "NIFTY", date: str = "", min_dte: int = 30):
+    from . import positional as P
+    return P.expiries_for(index, date, min_dte)
+
+
+class PosSetupReq(BaseModel):
+    index: str = "NIFTY"
+    date: str
+    time: str = "09:30"
+    expiry: str
+    legs: list[dict] = []
+    lots: int = 1
+    fixed: list[dict] | None = None
+
+
+@app.post("/api/pos/setup")
+def pos_setup(req: PosSetupReq, background: BackgroundTasks):
+    from . import positional as P
+    background.add_task(_flush_writeback)
+    try:
+        return P.setup(req.index, req.date, req.time, req.expiry, req.legs, req.lots, req.fixed)
+    except (ValueError, KeyError) as e:
+        return JSONResponse({"error": "setup", "detail": str(e)}, status_code=400)
+
+
+class PosRunReq(BaseModel):
+    index: str = "NIFTY"
+    date: str
+    time: str = "09:30"
+    expiry: str
+    legs: list[dict]
+    lots: int = 1
+    exit: dict = {}
+
+
+@app.post("/api/pos/run")
+def pos_run(req: PosRunReq, background: BackgroundTasks):
+    from . import positional as P
+    background.add_task(_flush_writeback)
+    try:
+        return P.single(req.index, req.date, req.time, req.expiry, req.legs, req.lots, req.exit)
+    except (ValueError, KeyError) as e:
+        return JSONResponse({"error": "run", "detail": str(e)}, status_code=400)
+
+
 @app.get("/api/day")
 def day_file(index: str = "NIFTY", date: str = "", expiry: str | None = None):
     """One gzip JSON per (index, day, expiry) for client-side time travel. Closed, complete days are
