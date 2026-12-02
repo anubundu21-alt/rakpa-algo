@@ -16,7 +16,7 @@ from . import data as D
 UNDERLYINGS = ["NIFTY", "BANKNIFTY"]
 MARGIN = 30  # strikes stored beyond the range the index traded in (covers the visible option chain)
 START = date(2024, 10, 1)
-MONTHLY_DAYS = 46  # monthly expiries are stored from this many days before expiry (positional strategies)
+MONTHLY_DAYS = 70  # monthly expiries are stored from this many days before expiry (positional strategies)
 status: dict = {"state": "idle", "done": 0, "total": 0, "phase": "", "current": "", "started": None, "error": None}
 _thread: threading.Thread | None = None
 

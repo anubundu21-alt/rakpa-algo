@@ -14,7 +14,7 @@ export type PosStrategy = {
 }
 
 export const BATMAN: PosStrategy = {
-  name: 'Batman – daily entry (30-40 DTE monthly)', type: 'positional', index: 'NIFTY', hold: 'daily',
+  name: 'Batman – every day (monthly expiry ≥ 30 days)', type: 'positional', index: 'NIFTY', hold: 'daily',
   entry: { dteMin: 30, dteMax: 40, time: '09:30', maxOpen: 0 },
   legs: [
     { side: 'BUY', type: 'PE', delta: 20, lots: 1 }, { side: 'SELL', type: 'PE', delta: 16, lots: 2 },
@@ -182,11 +182,17 @@ export default function Positional({ s, setS, header, save, saved, loadSaved, re
               <select value={s.index} onChange={(e) => up({ index: e.target.value })}><option>NIFTY</option><option>BANKNIFTY</option></select>
               <span>· enter at</span>
               <input type="time" value={s.entry.time} onChange={(e) => up({ entry: { ...s.entry, time: e.target.value } })} />
-              <span>on the monthly expiry</span>
-              <input type="number" min={1} value={s.entry.dteMin} onChange={(e) => up({ entry: { ...s.entry, dteMin: +e.target.value } })} />
-              <span>–</span>
-              <input type="number" min={1} value={s.entry.dteMax} onChange={(e) => up({ entry: { ...s.entry, dteMax: +e.target.value } })} />
-              <span>days away</span>
+              {daily ? <>
+                <span>on the nearest monthly expiry at least</span>
+                <input type="number" min={1} value={s.entry.dteMin} onChange={(e) => up({ entry: { ...s.entry, dteMin: +e.target.value } })} />
+                <span>days away</span>
+              </> : <>
+                <span>on the monthly expiry</span>
+                <input type="number" min={1} value={s.entry.dteMin} onChange={(e) => up({ entry: { ...s.entry, dteMin: +e.target.value } })} />
+                <span>–</span>
+                <input type="number" min={1} value={s.entry.dteMax} onChange={(e) => up({ entry: { ...s.entry, dteMax: +e.target.value } })} />
+                <span>days away</span>
+              </>}
             </div>
             <div className="sentence">
               <span className="pos"><b>Close</b> when profit ≥</span>
@@ -213,14 +219,14 @@ export default function Positional({ s, setS, header, save, saved, loadSaved, re
                 <button className={!daily ? 'onb' : ''} onClick={() => up({ hold: 'positional' })}>One trade per monthly expiry</button>
               </div></label>
               <label>Enter when days to expiry ≥<input type="number" min={1} value={s.entry.dteMin} onChange={(e) => up({ entry: { ...s.entry, dteMin: +e.target.value } })} /></label>
-              <label>and ≤<input type="number" min={1} value={s.entry.dteMax} onChange={(e) => up({ entry: { ...s.entry, dteMax: +e.target.value } })} /></label>
+              {!daily && <label>and ≤<input type="number" min={1} value={s.entry.dteMax} onChange={(e) => up({ entry: { ...s.entry, dteMax: +e.target.value } })} /></label>}
               <label>Entry time<input type="time" value={s.entry.time} onChange={(e) => up({ entry: { ...s.entry, time: e.target.value } })} /></label>
             </div>
             {daily && <div className="lgrid">
               <label>Max open trades at once (0 = no limit)<input type="number" min={0} value={s.entry.maxOpen ?? 0} onChange={(e) => up({ entry: { ...s.entry, maxOpen: Math.max(0, +e.target.value) } })} /></label>
             </div>}
             <p className="muted small">{daily
-              ? `Every trading day: enters at ${s.entry.time} on the monthly expiry that is ${s.entry.dteMin}–${s.entry.dteMax} days away.${s.entry.maxOpen ? ` No new entry while ${s.entry.maxOpen} trade(s) are still open.` : ' Trades can overlap (each needs its own margin).'}`
+              ? `Every trading day: enters at ${s.entry.time} on the nearest monthly expiry with at least ${s.entry.dteMin} days left.${s.entry.maxOpen ? ` No new entry while ${s.entry.maxOpen} trade(s) are still open.` : ' Trades can overlap (each needs its own margin).'}`
               : `Enters on the first trading day of each monthly cycle that is ${s.entry.dteMin}–${s.entry.dteMax} days before the monthly expiry. One trade per expiry.`}</p>
           </section>
           <section className="bcard">

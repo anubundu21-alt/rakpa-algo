@@ -60,7 +60,7 @@ const TURTLE: Strategy = {
   sizing: SZ_FIXED, // 1 lot by default; switch to '% risk of capital' to size by capital
 }
 const TEMPLATES: [string, Strategy][] = [['Supertrend + Pivot (intraday options)', DEFAULT], ['Turtle Breakout – 20-day high, long only', TURTLE],
-  ['Batman – daily entry (30-40 DTE)', BATMAN as unknown as Strategy],
+  ['Batman – every day (monthly ≥ 30 days)', BATMAN as unknown as Strategy],
   ['Batman – one per month, hold to expiry', BATMAN_MONTHLY as unknown as Strategy]]
 const INDICATORS: Record<string, string> = { candle: 'Candle', number: 'Number', supertrend: 'SuperTrend', ema: 'EMA', sma: 'SMA', rsi: 'RSI', pivot: 'Pivot Point', dhigh: 'N-day high (daily)', dlow: 'N-day low (daily)' }
 const PIV_LEVELS = ['PP', 'R1', 'R2', 'R3', 'S1', 'S2', 'S3', 'PDH', 'PDL', 'PDC']

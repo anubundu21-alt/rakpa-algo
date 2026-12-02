@@ -101,7 +101,9 @@ def run(s: dict, start: str, end: str) -> dict:
         for x in tdays:
             if not (start <= x <= end) or not D.day_closed(date.fromisoformat(x)) or date.fromisoformat(x).weekday() > 4:
                 continue  # weekends = special (Muhurat) sessions are skipped
-            e = next((m for m in months if dmin <= (date.fromisoformat(m) - date.fromisoformat(x)).days <= dmax), None)
+            # every day: the nearest monthly expiry with at least dteMin days left (dteMax is not a limit here,
+            # otherwise most days of the month would have no expiry inside a 30-40 day window)
+            e = next((m for m in months if (date.fromisoformat(m) - date.fromisoformat(x)).days >= dmin), None)
             if not e:
                 continue
             ets = D.ist_ts(date.fromisoformat(x), eh, em)
