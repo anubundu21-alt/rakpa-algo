@@ -176,3 +176,9 @@ tr:hover .bs { display: inline-flex; }
 .who { display: flex; align-items: center; gap: 8px; font-size: 12px; }
 .conn { text-decoration: none; font-size: 11px; padding: 3px 8px; border-radius: 10px; }
 .conn.ok { color: var(--green); background: #ecfdf3; } .conn.off { color: #b45309; background: #fff7ed; }
+.dialog.cov { max-width: 720px; width: 95%; max-height: 85vh; overflow: auto; text-align: left; }
+.covblock { margin: 12px 0; }
+.covblock table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 6px; }
+.covblock td { padding: 2px 6px; }
+.covbar { width: 60%; }
+.covbar > div { height: 8px; background: var(--green); border-radius: 4px; }

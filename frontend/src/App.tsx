@@ -79,6 +79,9 @@ function Simulator({ me }: { me: any }) {
   const [loading, setLoading] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const [auth, setAuth] = useState(true)
+  const [cov, setCov] = useState<any>(null)
+  const [covOpen, setCovOpen] = useState(false)
+  const openCov = () => { setCovOpen(true); setCov(null); fetch('/api/coverage').then((r) => r.json()).then(setCov).catch(() => setCov({ error: 'failed' })) }
   const logout = () => fetch('/api/logout', { method: 'POST' }).finally(() => location.reload())
   const [playing, setPlaying] = useState(false)
   const [speed, setSpeed] = useState(0)
@@ -126,7 +129,7 @@ function Simulator({ me }: { me: any }) {
     const id = ++reqId.current
     const quiet = silent.current
     silent.current = false
-    if (!quiet) setLoading(true)
+    const showSpin = quiet ? null : setTimeout(() => { if (id === reqId.current) setLoading(true) }, 400)
     post('/api/state', { index, ts, expiry, live, width, legs: sigs.map((s) => { const [e, k, t] = s.split('|'); return { expiry: e, strike: +k, type: t } }) })
       .then((j: SimState) => {
         if (id !== reqId.current) return
@@ -138,7 +141,7 @@ function Simulator({ me }: { me: any }) {
           ? ls.map((l) => (l.entry == null && q[legSig(l)]?.ltp != null ? { ...l, entry: q[legSig(l)].ltp! } : l)) : ls)
         if (j.ts !== ts && !live) setTs(j.ts)
         // keep filling strikes / legs that Upstox hasn't delivered yet, without blocking the UI
-        const more = (j as any).pending > 0 || j.legs.some((q) => q.error && !/expired|not found/.test(q.error))
+        const more = (j as any).pending > 0 || j.legs.some((q) => q.error && !/expired|not found|no data/.test(q.error))
         setFilling(more)
         if (more && !live) setTimeout(() => { if (id === reqId.current) { silent.current = true; setNonce((n) => n + 1) } }, 1500)
       })
@@ -154,7 +157,7 @@ function Simulator({ me }: { me: any }) {
         }
         setErr(e.message); setPlaying(false)
       })
-      .finally(() => { if (id === reqId.current) setLoading(false) })
+      .finally(() => { if (showSpin) clearTimeout(showSpin); if (id === reqId.current) setLoading(false) })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [index, ts, expiry, sigKey, live, tick, nonce, width])
 
@@ -285,6 +288,7 @@ function Simulator({ me }: { me: any }) {
           </div>
         )}
         <div className="who">
+          {isAdmin && <button className="ghost" onClick={openCov} title="Which dates are fully stored">Data coverage</button>}
           {me.authOn && <><span className="muted">{me.user}</span><button className="ghost" onClick={logout}>Sign out</button></>}
         </div>
         <div className="status">{loading ? <span className="spin">Loading data…</span> : filling ? <span className="spin soft">Filling strikes…</span> : err ? <span className="neg">{err}</span> : <span className="dot" />}</div>
@@ -423,6 +427,35 @@ function Simulator({ me }: { me: any }) {
         </section>
       </main>
 
+      {covOpen && (
+        <div className="overlay" onClick={() => setCovOpen(false)}>
+          <div className="dialog cov" onClick={(e) => e.stopPropagation()}>
+            <h3>Data stored in R2</h3>
+            {!cov ? <p className="muted">Checking R2…</p> : cov.error ? <p className="neg">{cov.detail || cov.error}</p> : (
+              <>
+                <p className="muted">A day is ready when its index data and nearest-expiry option chain are stored. Updated {cov.generated}.</p>
+                {Object.entries(cov.indices).map(([und, v]: any) => (
+                  <div key={und} className="covblock">
+                    <b>{und}: {v.ready}/{v.trading} days ready ({v.pct}%)</b>
+                    <table>
+                      <tbody>
+                        {Object.entries(v.months).sort().map(([mon, m]: any) => (
+                          <tr key={mon} title={m.missing.length ? 'Missing: ' + m.missing.join(', ') : 'Complete'}>
+                            <td>{mon}</td>
+                            <td className="covbar"><div style={{ width: `${(100 * m.ready) / m.trading}%` }} /></td>
+                            <td className={m.ready === m.trading ? 'pos' : ''}>{m.ready}/{m.trading}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ))}
+              </>
+            )}
+            <button className="btn" onClick={() => setCovOpen(false)}>Close</button>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

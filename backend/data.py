@@ -559,7 +559,7 @@ def prefetch(items: list[tuple[str, bool, date | None]], d: date) -> int:
     """Fetch in the background (best effort). Returns how many are still missing."""
     if ON_VERCEL:  # no background work after the response on serverless: load synchronously
         try:
-            ensure(items, d, best_effort=True)
+            ensure(items, d, best_effort=True, prefer_store=True)
         except Exception:  # noqa: BLE001
             pass
         return len(missing(items, d))
@@ -578,7 +578,8 @@ def prefetch(items: list[tuple[str, bool, date | None]], d: date) -> int:
     return len(missing(items, d))
 
 
-def ensure(items: list[tuple[str, bool, date | None]], d: date, best_effort: bool = False) -> None:
+def ensure(items: list[tuple[str, bool, date | None]], d: date, best_effort: bool = False, prefer_store: bool = False) -> None:
+    """prefer_store: if R2 already has this date for some of these contracts, use only R2 (no Upstox wait)."""
     """items: (key, expired, last_day). Fetch any not cached for day d, in parallel."""
     ds = d.isoformat()
     with _lock:
@@ -591,8 +592,11 @@ def ensure(items: list[tuple[str, bool, date | None]], d: date, best_effort: boo
         } if items else set()
     todo = [i for i in items if i[0] not in have]
     if todo and get_store():
+        n0 = len(todo)
         fill_from_store(todo, d)
         todo = missing(todo, d)
+        if prefer_store and len(todo) < n0:
+            return
     if not todo:
         return
     errors: list[Exception] = []

@@ -355,10 +355,12 @@ def state(req: StateReq, request: Request, background: BackgroundTasks):
     near = set(strikes[max(0, i - 8): i + 8])
     items = [(c["key"], expired, exp_d) for c in sel]
     try:
-        D.ensure([x for x, c in zip(items, sel) if c["strike"] in near], d, best_effort=True)
+        D.ensure([x for x, c in zip(items, sel) if c["strike"] in near], d, best_effort=True, prefer_store=D.ON_VERCEL)
     except D.RateLimited:
         pass
     pending = D.prefetch(items, d)
+    if D.ON_VERCEL:
+        pending = 0  # the website never waits/polls for missing strikes; the GitHub jobs fill R2
     q = D.last_values([c["key"] for c in sel], t, day0)
     F = _forward(und, expiry, sel, spot, t, d, q)
     T = expiry_T(expiry, t)
@@ -440,6 +442,14 @@ def _flush_writeback():
             flush_dirty()
         except Exception:  # noqa: BLE001
             pass
+
+
+@app.get("/api/coverage")
+def coverage(request: Request):
+    if not is_admin(getattr(request.state, "user", None)):
+        return JSONResponse({"error": "forbidden", "detail": "Admins only"}, status_code=403)
+    from .coverage import compute
+    return compute()
 
 
 @app.get("/api/meta")

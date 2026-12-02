@@ -14,6 +14,7 @@ from datetime import date, timedelta
 from . import data as D
 
 UNDERLYINGS = ["NIFTY", "BANKNIFTY"]
+MARGIN = 30  # strikes stored beyond the range the index traded in (covers the visible option chain)
 START = date(2024, 10, 1)
 status: dict = {"state": "idle", "done": 0, "total": 0, "phase": "", "current": "", "started": None, "error": None}
 _thread: threading.Thread | None = None
@@ -156,7 +157,7 @@ def _one_pass() -> bool:
                 continue
             step = min((b - a for a, b in zip(strikes, strikes[1:]) if b > a), default=50)
             expired = D.is_expired(und, e)
-            items = [(c["key"], expired, ed) for c in cons if lo - 10 * step <= c["strike"] <= hi + 10 * step]
+            items = [(c["key"], expired, ed) for c in cons if lo - MARGIN * step <= c["strike"] <= hi + MARGIN * step]
             opt_jobs.append((f"{und} {ed:%d %b %Y} expiry", items, fetch_day))
             status["total"] += len(items)
         status["phase"] = "option contracts"
