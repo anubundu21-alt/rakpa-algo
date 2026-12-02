@@ -41,8 +41,29 @@ def env(k: str, default: str | None = None) -> str:
     return v.strip().strip('"').strip("'").strip()
 
 
+def check_r2_settings() -> list[str]:
+    """Describe malformed R2 settings without revealing them."""
+    import re
+    rules = {
+        "R2_ACCOUNT_ID": (r"[0-9a-f]{32}", "32 characters, 0-9 and a-f (Cloudflare dashboard > R2 > Account ID)"),
+        "R2_ACCESS_KEY_ID": (r"[0-9a-f]{32}", "32 characters, 0-9 and a-f"),
+        "R2_SECRET_ACCESS_KEY": (r"[0-9a-f]{64}", "64 characters, 0-9 and a-f"),
+        "R2_BUCKET": (r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]", "lowercase bucket name, e.g. algosim-data"),
+    }
+    problems = []
+    for k, (rx, want) in rules.items():
+        v = env(k, "")
+        if not re.fullmatch(rx, v):
+            problems.append(f"{k} looks wrong (got {len(v)} characters{', contains upper-case' if v != v.lower() else ''}"
+                            f"{', contains https://' if '://' in v else ''}); expected {want}")
+    return problems
+
+
 class R2Store:
     def __init__(self):
+        bad = check_r2_settings()
+        if bad:
+            raise RuntimeError("R2 settings problem: " + " | ".join(bad))
         import boto3
         from botocore.config import Config
 
