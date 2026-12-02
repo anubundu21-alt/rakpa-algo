@@ -493,6 +493,7 @@ def run(strategy: dict, start: str, end: str) -> dict:
         px = Prices(und, d)
         realized, cycles, open_pos = 0.0, 0, None
         reentry_checked = False  # the carried trend is re-checked once, at the start time
+        n_signals = n_skipped = 0  # entry-signal candles while flat / entries skipped for missing data
 
         def trend_level(tr):
             """(stop, label) for today: the tighter of the fixed ATR stop and the N-day trailing stop."""
@@ -702,6 +703,7 @@ def run(strategy: dict, start: str, end: str) -> dict:
                         if confirm and not err:
                             pos["reason"] += " + SuperTrend/pivot confirmed"
                         if err:
+                            n_skipped += 1
                             warnings.append(f"{x} {fmt(ts + 60)[11:]}: re-entry skipped ({err})")
                             trend = None
                         else:
@@ -727,12 +729,15 @@ def run(strategy: dict, start: str, end: str) -> dict:
                     if ex or flip:
                         close_position(open_pos, ts, "exit condition" if ex else "opposite signal")
                         open_pos = None
+                if not open_pos and mm <= t_last_entry and (go_long or go_short):
+                    n_signals += 1
                 if not open_pos and cycles < max_cycles and mm <= t_last_entry:
                     want = "long" if go_long else "short" if go_short else None
             if want:
                 pos, err = open_position(want if want != "time" else "time", ts, "start time" if want == "time" else (
                     "entry signal + SuperTrend/pivot confirmed" if confirm else "entry signal"))
                 if err:
+                    n_skipped += 1
                     warnings.append(f"{x} {fmt(ts + 60)[11:]}: skipped entry ({err})")
                 else:
                     open_pos = pos
@@ -743,6 +748,7 @@ def run(strategy: dict, start: str, end: str) -> dict:
         if trend and not trend.get("carried"):
             trend = None
         trades += day_trades
-        days_out.append({"date": x, "pnl": round(realized, 2), "trades": len(day_trades), "stopped": stopped})
+        days_out.append({"date": x, "pnl": round(realized, 2), "trades": len(day_trades), "stopped": stopped,
+                         "signals": n_signals, "skipped": n_skipped})
     return {"trades": trades, "days": days_out, "warnings": warnings[:200],
             "state": {"trend": trend, "realized": round(acct["realized"], 2), "hwm": round(acct["hwm"], 2)}}

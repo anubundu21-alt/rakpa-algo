@@ -289,8 +289,11 @@ export default function Backtest() {
 
   const st = useMemo(() => (res ? stats(res.days, res.trades) : null), [res])
   const monthly = useMemo(() => {
-    const m: Record<string, { pnl: number; trades: number }> = {}
-    for (const d of res?.days || []) { const k = d.date.slice(0, 7); m[k] = m[k] || { pnl: 0, trades: 0 }; m[k].pnl += d.pnl; m[k].trades += d.trades }
+    const m: Record<string, { pnl: number; trades: number; days: number; signals: number; skipped: number }> = {}
+    for (const d of res?.days || []) {
+      const k = d.date.slice(0, 7); m[k] = m[k] || { pnl: 0, trades: 0, days: 0, signals: 0, skipped: 0 }
+      m[k].pnl += d.pnl; m[k].trades += d.trades; m[k].days += 1; m[k].signals += d.signals || 0; m[k].skipped += d.skipped || 0
+    }
     return Object.entries(m)
   }, [res])
 
@@ -516,8 +519,10 @@ export default function Backtest() {
               </section>
               <section className="bcard">
                 <div className="hrow"><h4>Monthly</h4><button className="btn small" onClick={downloadCSV}>⬇ Trades CSV</button></div>
-                <table className="tbl"><thead><tr><th>Month</th><th>Trades</th><th>P&L</th></tr></thead>
-                  <tbody>{monthly.map(([m, v]) => <tr key={m}><td>{m}</td><td>{v.trades}</td><td className={v.pnl >= 0 ? 'pos' : 'neg'}>{inr(v.pnl, 0)}</td></tr>)}</tbody>
+                <table className="tbl"><thead><tr><th>Month</th><th>Days checked</th><th>Trades</th><th>P&L</th><th>Note</th></tr></thead>
+                  <tbody>{monthly.map(([m, v]) => <tr key={m}><td>{m}</td><td>{v.days}</td><td>{v.trades}</td><td className={v.pnl >= 0 ? 'pos' : 'neg'}>{inr(v.pnl, 0)}</td>
+                    <td className="muted small">{v.skipped ? <span className="neg">{v.skipped} entr{v.skipped === 1 ? 'y' : 'ies'} skipped – price data missing (see notes)</span>
+                      : !v.trades && !v.signals ? 'No entry signal this month (conditions never met)' : ''}</td></tr>)}</tbody>
                 </table>
               </section>
               <section className="bcard">
