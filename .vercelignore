@@ -1,0 +1,6 @@
+data/
+.venv/
+.env
+.token.json
+frontend/node_modules/
+frontend/dist/

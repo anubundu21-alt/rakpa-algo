@@ -1,0 +1,9 @@
+.env
+.token.json
+.venv/
+__pycache__/
+data/
+frontend/dist/
+frontend/node_modules/
+node_modules/
+.DS_Store

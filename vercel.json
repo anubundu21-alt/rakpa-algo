@@ -1,0 +1,11 @@
+{
+  "buildCommand": "cd frontend && npm install && npm run build",
+  "outputDirectory": "frontend/dist",
+  "regions": ["bom1"],
+  "functions": { "api/index.py": { "maxDuration": 60 } },
+  "rewrites": [
+    { "source": "/api/(.*)", "destination": "/api/index" },
+    { "source": "/login", "destination": "/api/index" },
+    { "source": "/callback", "destination": "/api/index" }
+  ]
+}
