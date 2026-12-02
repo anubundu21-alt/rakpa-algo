@@ -16,6 +16,9 @@ import httpx
 ROOT = Path(__file__).resolve().parent.parent
 import os as _os
 
+for _k in [k for k in _os.environ if k.startswith(("UPSTOX_", "R2_", "APP_", "ADMIN_"))]:
+    _os.environ[_k] = _os.environ[_k].strip().strip('"').strip("'").strip()
+
 from .store import get_store, kv_path, pack_json, safe, unpack_bundle, unpack_json
 
 ON_VERCEL = bool(_os.environ.get("VERCEL"))

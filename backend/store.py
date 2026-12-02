@@ -33,17 +33,25 @@ class LocalStore:
         p.write_bytes(data)
 
 
+def env(k: str, default: str | None = None) -> str:
+    """Read a setting, ignoring stray spaces, line breaks and quotes pasted into secret fields."""
+    v = os.environ.get(k, default)
+    if v is None:
+        raise KeyError(k)
+    return v.strip().strip('"').strip("'").strip()
+
+
 class R2Store:
     def __init__(self):
         import boto3
         from botocore.config import Config
 
-        self.bucket = os.environ["R2_BUCKET"]
+        self.bucket = env("R2_BUCKET")
         self.s3 = boto3.client(
             "s3",
-            endpoint_url=f"https://{os.environ['R2_ACCOUNT_ID']}.r2.cloudflarestorage.com",
-            aws_access_key_id=os.environ["R2_ACCESS_KEY_ID"],
-            aws_secret_access_key=os.environ["R2_SECRET_ACCESS_KEY"],
+            endpoint_url=f"https://{env('R2_ACCOUNT_ID')}.r2.cloudflarestorage.com",
+            aws_access_key_id=env("R2_ACCESS_KEY_ID"),
+            aws_secret_access_key=env("R2_SECRET_ACCESS_KEY"),
             region_name="auto",
             config=Config(max_pool_connections=32, retries={"max_attempts": 3}),
         )
