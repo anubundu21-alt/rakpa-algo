@@ -36,7 +36,7 @@ const DEFAULT: Strategy = {
   legs: [newLeg()], maxTrades: 3, dayProfit: 3000, dayLoss: 0,
 }
 const TS_OFF = { on: false, atrPeriod: 20, atrMult: 2, trailDays: 10, carry: true }
-const SZ_FIXED = { mode: 'fixed' as const, capital: 2500000, riskPct: 2 }
+const SZ_FIXED = { mode: 'fixed' as const, capital: 500000, riskPct: 2 }
 const BLANK: Strategy = {
   name: '', index: 'NIFTY', type: 'indicator', interval: '5m', chart: 'candle',
   startTime: '09:16', squareOff: '15:15', noTradeAfter: '15:00', days: ['MON', 'TUE', 'WED', 'THU', 'FRI'], transaction: 'both',
@@ -54,7 +54,7 @@ const TURTLE: Strategy = {
   }],
   legs: [{ ...newLeg(), side: 'BUY', optLong: 'CE', optShort: 'PE', expiry: 'WEEKLY', strike: { mode: 'ATM_PT', value: 0 } }],
   trendStop: { on: true, atrPeriod: 20, atrMult: 2, trailDays: 10, carry: true },
-  sizing: { mode: 'risk', capital: 2500000, riskPct: 2 },
+  sizing: SZ_FIXED, // 1 lot by default; switch to '% risk of capital' to size by capital
 }
 const TEMPLATES: [string, Strategy][] = [['Supertrend + Pivot (intraday options)', DEFAULT], ['Turtle Breakout – 20-day high, long only', TURTLE]]
 const INDICATORS: Record<string, string> = { candle: 'Candle', number: 'Number', supertrend: 'SuperTrend', ema: 'EMA', sma: 'SMA', rsi: 'RSI', pivot: 'Pivot Point', dhigh: 'N-day high (daily)', dlow: 'N-day low (daily)' }
@@ -216,7 +216,9 @@ function stats(days: any[], trades: any[]) {
   const curve = days.map((d) => { cum += d.pnl; peak = Math.max(peak, cum); mdd = Math.min(mdd, cum - peak); return [d.date, +cum.toFixed(2)] })
   const gp = wins.reduce((a, t) => a + t.pnl, 0), gl = -losses.reduce((a, t) => a + t.pnl, 0)
   const traded = days.filter((d) => d.trades > 0)
+  const maxMargin = trades.reduce((a, t) => Math.max(a, t.margin || 0), 0)
   return {
+    maxMargin, roi: maxMargin ? (100 * total) / maxMargin : 0,
     total, curve, mdd, trades: trades.length, winRate: trades.length ? (100 * wins.length) / trades.length : 0,
     avgWin: wins.length ? gp / wins.length : 0, avgLoss: losses.length ? -gl / losses.length : 0,
     pf: gl ? gp / gl : wins.length ? Infinity : 0, daysTraded: traded.length,
@@ -226,8 +228,8 @@ function stats(days: any[], trades: any[]) {
 }
 
 function toCSV(trades: any[]) {
-  const rows = [['date', 'side', 'entry_time', 'exit_time', 'entry_spot', 'exit_spot', 'leg', 'qty', 'entry_price', 'exit_price', 'leg_exit_reason', 'leg_pnl', 'trade_pnl', 'trade_exit_reason']]
-  for (const t of trades) for (const l of t.legs) rows.push([t.date, t.side, t.entryTime, t.exitTime, t.entrySpot, t.exitSpot, `${l.side} ${l.opt === 'FUT' ? 'FUT' : l.strike + ' ' + l.opt} ${l.expiry}`, l.qty, l.entry, l.exit, l.exitReason, l.pnl, t.pnl, t.exitReason])
+  const rows = [['date', 'side', 'entry_time', 'exit_time', 'entry_spot', 'exit_spot', 'leg', 'qty', 'entry_price', 'exit_price', 'leg_exit_reason', 'leg_pnl', 'trade_pnl', 'trade_exit_reason', 'margin_needed']]
+  for (const t of trades) for (const l of t.legs) rows.push([t.date, t.side, t.entryTime, t.exitTime, t.entrySpot, t.exitSpot, `${l.side} ${l.opt === 'FUT' ? 'FUT' : l.strike + ' ' + l.opt} ${l.expiry}`, l.qty, l.entry, l.exit, l.exitReason, l.pnl, t.pnl, t.exitReason, t.margin])
   return rows.map((r) => r.join(',')).join('\n')
 }
 
@@ -448,6 +450,8 @@ export default function Backtest() {
                   <div><label>Avg win / loss</label><b><span className="pos">{inr(st.avgWin, 0)}</span> / <span className="neg">{inr(st.avgLoss, 0)}</span></b></div>
                   <div><label>Max drawdown</label><b className="neg">₹{inr(st.mdd, 0)}</b></div>
                   <div><label>Winning days</label><b>{st.winDays}/{st.daysTraded}</b></div>
+                  <div><label>Max money needed (margin)</label><b>₹{inr(st.maxMargin, 0)}</b></div>
+                  <div><label>Return on that money</label><b className={st.roi >= 0 ? 'pos' : 'neg'}>{st.roi.toFixed(1)}%</b></div>
                   <div><label>Best / worst day</label><b><span className="pos">{inr(st.best, 0)}</span> / <span className="neg">{inr(st.worst, 0)}</span></b></div>
                 </div>
                 <div className="eq">
@@ -472,10 +476,10 @@ export default function Backtest() {
                 <p className="muted small">
                   Signal = what the index rule said. Position = the order placed for that signal (from your legs:
                   {' '}{s.legs.map((l, i) => s.type === 'time' ? `${l.side} ${l.opt}` : `long → ${l.side} ${l.optLong}, short → ${l.side} ${l.optShort}`).join('; ')}).
-                  Click a row for prices of each leg.
+                  Margin needed = money blocked to enter: option BUY = premium × qty; option SELL / futures = SPAN + exposure (same model as the simulator, calibrated to Upstox). Click a row for prices of each leg.
                 </p>
                 <table className="tbl trades">
-                  <thead><tr><th>Date</th><th>Signal</th><th>Entry</th><th>Exit</th><th>Position (orders)</th><th>Exit reason</th><th>P&L</th></tr></thead>
+                  <thead><tr><th>Date</th><th>Signal</th><th>Entry</th><th>Exit</th><th>Position (orders)</th><th>Margin needed</th><th>Exit reason</th><th>P&L</th></tr></thead>
                   <tbody>
                     {res.trades.map((t, i) => (
                       <Fragment key={i}>
@@ -490,10 +494,11 @@ export default function Backtest() {
                               <span className="muted"> · {l.entry} → {l.exit}</span>
                             </div>
                           ))}</td>
+                          <td title={t.premiumPaid ? 'Option buy: premium × qty' : 'SPAN + exposure (+ premium paid)'}>₹{inr(t.margin || 0, 0)}<small className="muted"><br />{t.premiumPaid && !t.premiumReceived && t.premiumPaid === t.margin ? 'premium paid' : 'SPAN + exposure'}</small></td>
                           <td>{t.exitReason}{t.stop != null && <small className="muted"><br />stop {t.stop}</small>}</td><td className={t.pnl >= 0 ? 'pos' : 'neg'}>{inr(t.pnl, 0)}</td>
                         </tr>
                         {open === i && (
-                          <tr className="detail"><td colSpan={7}>
+                          <tr className="detail"><td colSpan={8}>
                             {t.legs.map((l: any, j: number) => (
                               <div key={j}>{l.side} {l.qty} × {l.opt === 'FUT' ? 'FUT' : `${l.strike} ${l.opt}`} ({l.expiry}) · entry {l.entry} → exit {l.exit} at {l.exitTime} ({l.exitReason}) · <b className={l.pnl >= 0 ? 'pos' : 'neg'}>{inr(l.pnl, 2)}</b>{l.stale ? ' ⚠ last trade >5 min before entry' : ''}</div>
                             ))}

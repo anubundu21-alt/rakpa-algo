@@ -22,6 +22,7 @@ import math
 from datetime import date, datetime, timedelta
 
 from . import data as D
+from .pricing import iv as _iv, price as _price
 
 INTERVALS = {"1m": 1, "3m": 3, "5m": 5, "10m": 10, "15m": 15, "30m": 30, "1h": 60}
 WEEKDAYS = ["MON", "TUE", "WED", "THU", "FRI"]
@@ -305,6 +306,37 @@ def pick_strike(cons: list[dict], opt: str, spot: float, crit: dict, price_at) -
     return k, by[k]
 
 
+def entry_margin(legs: list[dict], spot: float, ts: int) -> dict:
+    """Money needed to enter, same model as the simulator (calibrated to the Upstox margin API):
+    option BUY = premium x qty; option SELL / futures = SPAN-style worst case over +/-9% price and
+    +/-35% volatility, plus 2% exposure margin. Total = SPAN + exposure + premium paid."""
+    PSR, VSHIFT = 0.09, 0.35
+    prepared = []
+    for l in legs:
+        sign = 1 if l["side"] == "BUY" else -1
+        if l["opt"] == "FUT":
+            prepared.append((sign, l["qty"], None, 0, 0, "FUT", l["entry"]))
+            continue
+        exp_ts = D.ist_ts(date.fromisoformat(l["expiry"]), 15, 30)
+        T = max(exp_ts - ts, 60) / (365 * 86400)
+        v = _iv(l["entry"], spot, l["strike"], T, l["opt"]) or 0.15
+        prepared.append((sign, l["qty"], l["strike"], T, v, l["opt"], l["entry"]))
+    span = 0.0
+    for m in (-1, -2 / 3, -1 / 3, 0, 1 / 3, 2 / 3, 1):
+        for vs in (-1, 1):
+            liab = 0.0
+            for sign, qty, K, T, v, typ, px in prepared:
+                if typ == "FUT":
+                    liab += -sign * qty * px * m * PSR
+                else:
+                    liab += -sign * qty * _price(spot * (1 + m * PSR), K, T, max(v * (1 + vs * VSHIFT), 0.01), typ)
+            span = max(span, liab)
+    exposure = sum(0.02 * spot * q for sg, q, K, T, v, typ, px in prepared if typ == "FUT" or sg < 0)
+    buy_prem = sum(q * px for sg, q, K, T, v, typ, px in prepared if typ != "FUT" and sg > 0)
+    return {"margin": round(span + exposure + buy_prem), "premiumPaid": round(buy_prem),
+            "premiumReceived": round(sum(q * px for sg, q, K, T, v, typ, px in prepared if typ != "FUT" and sg < 0))}
+
+
 class Prices:
     """Minute-close lookup for option contracts on one day (data from R2 / Upstox)."""
 
@@ -514,7 +546,7 @@ def run(strategy: dict, start: str, end: str) -> dict:
             if new_trend is not None:
                 new_trend["carried"] = False
                 trend = new_trend
-            return {"side": side, "ts": ts, "spot": spot(ts), "legs": legs, "reason": reason,
+            return {"side": side, "ts": ts, "spot": spot(ts), "legs": legs, "reason": reason, **entry_margin(legs, spot(ts), ts),
                     "stop": round(stop_lvl, 2) if stop_lvl is not None else None}, None
 
         def leg_pnl(l, price):
@@ -553,6 +585,7 @@ def run(strategy: dict, start: str, end: str) -> dict:
                 "date": x, "side": pos["side"], "entryTime": fmt(pos["ts"] + 60)[11:], "exitTime": fmt(ts + 60)[11:],
                 "entrySpot": round(pos["spot"], 2), "exitSpot": round(spot(ts), 2), "entryReason": pos["reason"],
                 "exitReason": reason, "pnl": round(pnl, 2), "stop": pos.get("stop"),
+                "margin": pos["margin"], "premiumPaid": pos["premiumPaid"], "premiumReceived": pos["premiumReceived"],
                 "legs": [{"opt": l["opt"], "strike": l["strike"], "expiry": l["expiry"], "side": l["side"], "qty": l["qty"],
                           "entry": l["entry"], "exit": l["exit"]["price"], "exitTime": fmt(l["exit"]["ts"] + 60)[11:],
                           "exitReason": l["exit"]["reason"], "stale": l["stale"],
