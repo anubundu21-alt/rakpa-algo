@@ -407,9 +407,14 @@ def future_for(und: str, d: date) -> dict | None:
     """Nearest monthly future alive on day d: {key, expiry, expired}."""
     ds = d.isoformat()
     exp = expired_expiries(und)
-    # candidate monthly expiries = last expiry of each month
+    # candidate monthly expiries = last expiry of each month (live expiries included, so a weekly that
+    # already expired early in the current month is not mistaken for that month's futures expiry)
     by_month: dict[str, str] = {}
-    for e in exp:
+    try:
+        allx = all_expiries(und)
+    except (AuthError, ApiError):
+        allx = exp
+    for e in allx:
         by_month[e[:7]] = max(by_month.get(e[:7], e), e)
     for e in sorted(by_month.values()):
         if e < ds or e >= today_ist().isoformat():
@@ -709,6 +714,37 @@ def _trading_days_fetch(und: str, old: list[str] | None) -> list[str]:
         except ApiError:
             pass
         return sorted(days)
+
+
+def daily_candles(und: str) -> list[list]:
+    """Exchange daily candles of the index [[YYYY-MM-DD, o, h, l, c], ...] (same as a daily chart).
+    Cached in kv (R2) and refreshed for the last ~3 weeks every 30 min."""
+    k = f"daily:{und}"
+    v = kv_get(k, 1800)
+    if v is None:
+        old = kv_get(k)
+        try:
+            key = INDICES[und]["key"]
+            today = today_ist()
+            start = date(2024, 1, 1)
+            rows: dict[str, list] = {}
+            if old:
+                start = today - timedelta(days=21)
+                rows = {r[0]: r for r in old if r[0] < start.isoformat()}
+            s = start
+            while s <= today:
+                e = min(date(s.year + 1, 1, 1) - timedelta(days=1), today)
+                for r in (api(f"/v3/historical-candle/{key}/days/1/{e}/{s}") or {}).get("candles", []):
+                    rows[r[0][:10]] = [r[0][:10], r[1], r[2], r[3], r[4]]
+                s = e + timedelta(days=1)
+            v = [rows[x] for x in sorted(rows)]
+            kv_set(k, v)
+        except (ApiError, AuthError):
+            v = old
+            if v is None:
+                raise
+            _mem[k] = (time.time(), v)
+    return v
 
 
 # ---------------------------------------------------------------- shared store (R2) read-through

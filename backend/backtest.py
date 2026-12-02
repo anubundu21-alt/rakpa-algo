@@ -11,6 +11,9 @@ Execution rules (kept simple and explicit so results can be checked by hand):
   * SL / TP are checked every minute on the option's 1-min close (intraday OHLC is not stored for
     options, so an intra-minute spike that reverses within the minute is not seen)
   * all positions are squared off at the square-off time (MIS / intraday)
+  * optional trend stop (Turtle style): stop = max(entry - k x daily ATR, lowest low of the last N days),
+    checked on every 1-min close of the index; with "carry" the trend is re-entered next morning while
+    the index is still above the stop. Daily levels use exchange daily candles of completed days only.
 """
 from __future__ import annotations
 
@@ -147,7 +150,36 @@ def pivots(prev_day: list[tuple]) -> dict[str, float]:
             "R3": h + 2 * (pp - l), "S3": l - 2 * (h - pp), "PDH": h, "PDL": l, "PDC": c}
 
 
-def operand_series(op: dict, bars: list[dict], day_piv: list[dict | None]) -> list[float | None]:
+class Daily:
+    """Daily candles; every value for day x uses only days strictly before x (no look-ahead)."""
+
+    def __init__(self, rows: list[list]):
+        self.rows = rows
+        self.dates = [r[0] for r in rows]
+        self.tr = [rows[0][2] - rows[0][3]] + [
+            max(r[2] - r[3], abs(r[2] - p[4]), abs(r[3] - p[4])) for p, r in zip(rows, rows[1:])] if rows else []
+        self._atr: dict[int, list] = {}
+
+    def _n(self, x: str) -> int:
+        return bisect.bisect_left(self.dates, x)
+
+    def high(self, x: str, n: int) -> float | None:
+        i = self._n(x)
+        return max(r[2] for r in self.rows[i - n:i]) if i >= n else None
+
+    def low(self, x: str, n: int) -> float | None:
+        i = self._n(x)
+        return min(r[3] for r in self.rows[i - n:i]) if i >= n else None
+
+    def atr(self, x: str, n: int) -> float | None:
+        if n not in self._atr:
+            self._atr[n] = rma(self.tr, n)
+        i = self._n(x)
+        return self._atr[n][i - 1] if i >= 1 else None
+
+
+def operand_series(op: dict, bars: list[dict], day_piv: list[dict | None], bar_day: list[str] | None = None,
+                   daily: Daily | None = None) -> list[float | None]:
     t = op.get("type", "candle")
     field = {"open": "o", "high": "h", "low": "l", "close": "c"}.get(op.get("field", "close"), "c")
     closes = [b["c"] for b in bars]
@@ -166,6 +198,11 @@ def operand_series(op: dict, bars: list[dict], day_piv: list[dict | None]) -> li
     if t == "pivot":
         lvl = op.get("level", "PP")
         return [p[lvl] if p else None for p in day_piv]
+    if t in ("dhigh", "dlow", "datr"):
+        n_ = int(op.get("period", 20))
+        f = {"dhigh": daily.high, "dlow": daily.low, "datr": daily.atr}[t]
+        per_day = {x: f(x, n_) for x in set(bar_day)}
+        return [per_day[x] for x in bar_day]
     raise ValueError(f"unknown indicator {t}")
 
 
@@ -179,6 +216,10 @@ def describe(op: dict) -> str:
         return f"SuperTrend({op.get('period', 7)},{op.get('mult', 3)})"
     if t == "pivot":
         return f"Pivot {op.get('level', 'PP')}"
+    if t == "dhigh":
+        return f"{op.get('period')}-day high"
+    if t == "dlow":
+        return f"{op.get('period')}-day low"
     return f"{t.upper()}({op.get('period')})"
 
 
@@ -305,6 +346,21 @@ def run(strategy: dict, start: str, end: str) -> dict:
     legs_cfg = s.get("legs", [])
     entry_rules, exit_rules = s.get("entry", []), s.get("exit", []) if s.get("useExit") else []
     joiner = s.get("join", "AND")
+    # trend stop (Turtle style) + risk-based sizing; state carries across month chunks via _state
+    tcfg = s.get("trendStop") or {}
+    use_trend = mode == "indicator" and bool(tcfg.get("on"))
+    t_atr_n, t_mult, t_trail = int(tcfg.get("atrPeriod", 20)), float(tcfg.get("atrMult", 2)), int(tcfg.get("trailDays", 10))
+    carry = use_trend and bool(tcfg.get("carry", True))
+    sz = s.get("sizing") or {}
+    risk_sizing = use_trend and sz.get("mode") == "risk"
+    capital, risk_pct = float(sz.get("capital", 0) or 0), float(sz.get("riskPct", 2) or 0)
+    st_in = s.get("_state") or {}
+    trend = st_in.get("trend") if carry else None
+    acct = {"realized": float(st_in.get("realized", 0) or 0)}
+    acct["hwm"] = max(float(st_in.get("hwm", 0) or 0), capital + acct["realized"])
+    daily_ops = any(c[k].get("type") in ("dhigh", "dlow", "datr")
+                    for r in entry_rules + exit_rules for side in ("long", "short") if (c := r.get(side)) for k in ("lhs", "rhs"))
+    daily = Daily(D.daily_candles(und)) if (use_trend or daily_ops) else None
 
     all_days = [x for x in D.trading_days(und) if start <= x <= end]
     if not all_days:
@@ -338,7 +394,7 @@ def run(strategy: dict, start: str, end: str) -> dict:
             c = r.get(side)
             if c:
                 for k in ("lhs", "rhs"):
-                    cache[id(c[k])] = operand_series(c[k], bars, day_piv)
+                    cache[id(c[k])] = operand_series(c[k], bars, day_piv, bar_day, daily)
 
     trades, days_out, warnings = [], [], []
     bar_idx_by_day: dict[str, list[int]] = {}
@@ -357,6 +413,14 @@ def run(strategy: dict, start: str, end: str) -> dict:
         minute_ts = [r[0] for r in mins]
         px = Prices(und, d)
         realized, cycles, open_pos = 0.0, 0, None
+
+        def trend_level(tr):
+            """(stop, label) for today: the tighter of the fixed ATR stop and the N-day trailing stop."""
+            if tr["side"] == "long":
+                trail = daily.low(x, t_trail)
+                return (trail, f"{t_trail}-day low") if trail is not None and trail > tr["fixed"] else (tr["fixed"], f"{t_mult:g}xATR")
+            trail = daily.high(x, t_trail)
+            return (trail, f"{t_trail}-day high") if trail is not None and trail < tr["fixed"] else (tr["fixed"], f"{t_mult:g}xATR")
         day_trades = []
         stopped = False
 
@@ -365,9 +429,50 @@ def run(strategy: dict, start: str, end: str) -> dict:
             return mins[max(i, 0)][4]
 
         def open_position(side: str, ts: int, reason: str):
+            nonlocal trend
+            new_trend, mult, stop_lvl = None, 1, None
+            if use_trend:
+                if trend and trend["side"] == side:  # re-entry of a running trend: same stop, same size
+                    new_trend = trend
+                else:
+                    atr = daily.atr(x, t_atr_n)
+                    if atr is None:
+                        return None, f"not enough daily history for ATR({t_atr_n})"
+                    sp0 = spot(ts)
+                    new_trend = {"side": side, "entry": round(sp0, 2), "atr": round(atr, 2), "since": x,
+                                 "fixed": sp0 - t_mult * atr if side == "long" else sp0 + t_mult * atr, "lots": None}
+                stop_lvl = trend_level(new_trend)[0]
+                if (side == "long" and spot(ts) <= stop_lvl) or (side == "short" and spot(ts) >= stop_lvl):
+                    return None, f"price already beyond stop {stop_lvl:.2f}"
             legs = []
             for lc in legs_cfg:
                 opt = lc.get("opt", "CE") if mode == "time" else (lc.get("optLong", "PE") if side == "long" else lc.get("optShort", "CE"))
+                if opt == "FUT":
+                    fut = D.future_for(und, d)
+                    if not fut:
+                        return None, "no futures contract"
+                    exp, key, k = fut["expiry"], fut["key"], None
+                    cons = D.option_contracts(und, exp)
+                    lot = cons[0]["lot"] if cons else next((c["lot"] for c in D.option_contracts(und, pick_expiry(und, d, "WEEKLY") or exp)), 1)
+                    fside = lc.get("side", "BUY") if mode == "time" else ("BUY" if side == "long" else "SELL")
+                    px.load([key], exp)
+                    p = px.at(key, ts)
+                    if not p:
+                        return None, f"no futures price at {fmt(ts)}"
+                    if risk_sizing and new_trend.get("lots") is None:
+                        risk_pts = abs(spot(ts) - stop_lvl)
+                        budget = acct["hwm"] * risk_pct / 100
+                        mult = int(budget // (risk_pts * lot))
+                        if mult < 1:
+                            return None, f"{risk_pct:g}% risk = Rs {budget:,.0f} is less than 1 lot risk Rs {risk_pts * lot:,.0f}"
+                        new_trend["lots"] = mult
+                    elif risk_sizing:
+                        mult = new_trend["lots"]
+                    qty = int(lc.get("lots", 1)) * mult * lot
+                    legs.append({"opt": "FUT", "strike": None, "expiry": exp, "key": key, "side": fside, "qty": qty, "lot": lot,
+                                 "entry": p[0], "entryTs": ts, "stale": ts - p[1] > 300,
+                                 "sl": float(lc.get("sl", 0) or 0), "tp": float(lc.get("tp", 0) or 0), "exit": None})
+                    continue
                 exp = pick_expiry(und, d, lc.get("expiry", "WEEKLY"))
                 if not exp:
                     return None, "no expiry"
@@ -391,11 +496,24 @@ def run(strategy: dict, start: str, end: str) -> dict:
                 if not p:
                     return None, f"no price for {opt} {k:g} {exp} at {fmt(ts)}"
                 lot = next((c["lot"] for c in cons if c["key"] == key), 1)
-                qty = int(lc.get("lots", 1)) * lot
+                if risk_sizing and new_trend.get("lots") is None:  # options: risk counted as 1 point per index point (upper bound)
+                    risk_pts = abs(spot(ts) - stop_lvl)
+                    budget = acct["hwm"] * risk_pct / 100
+                    mult = int(budget // (risk_pts * lot))
+                    if mult < 1:
+                        return None, f"{risk_pct:g}% risk = Rs {budget:,.0f} is less than 1 lot risk Rs {risk_pts * lot:,.0f}"
+                    new_trend["lots"] = mult
+                elif risk_sizing:
+                    mult = new_trend["lots"]
+                qty = int(lc.get("lots", 1)) * mult * lot
                 legs.append({"opt": opt, "strike": k, "expiry": exp, "key": key, "side": lc.get("side", "SELL"),
                              "qty": qty, "lot": lot, "entry": p[0], "entryTs": ts, "stale": ts - p[1] > 300,
                              "sl": float(lc.get("sl", 0) or 0), "tp": float(lc.get("tp", 0) or 0), "exit": None})
-            return {"side": side, "ts": ts, "spot": spot(ts), "legs": legs, "reason": reason}, None
+            if new_trend is not None:
+                new_trend["carried"] = False
+                trend = new_trend
+            return {"side": side, "ts": ts, "spot": spot(ts), "legs": legs, "reason": reason,
+                    "stop": round(stop_lvl, 2) if stop_lvl is not None else None}, None
 
         def leg_pnl(l, price):
             sign = 1 if l["side"] == "BUY" else -1
@@ -416,16 +534,23 @@ def run(strategy: dict, start: str, end: str) -> dict:
             l["exit"] = {"price": round(price, 2) if price is not None else (p[0] if p else l["entry"]), "ts": ts, "reason": reason}
 
         def close_position(pos, ts, reason):
-            nonlocal realized
+            nonlocal realized, trend
             for l in pos["legs"]:
                 if not l["exit"]:
                     close_leg(l, ts, reason)
             pnl = sum(leg_pnl(l, l["exit"]["price"]) for l in pos["legs"])
             realized += pnl
+            acct["realized"] += pnl
+            acct["hwm"] = max(acct["hwm"], capital + acct["realized"])
+            if trend:
+                if carry and reason in ("square-off", "end of data"):
+                    trend["carried"] = True
+                else:
+                    trend = None
             day_trades.append({
                 "date": x, "side": pos["side"], "entryTime": fmt(pos["ts"] + 60)[11:], "exitTime": fmt(ts + 60)[11:],
                 "entrySpot": round(pos["spot"], 2), "exitSpot": round(spot(ts), 2), "entryReason": pos["reason"],
-                "exitReason": reason, "pnl": round(pnl, 2),
+                "exitReason": reason, "pnl": round(pnl, 2), "stop": pos.get("stop"),
                 "legs": [{"opt": l["opt"], "strike": l["strike"], "expiry": l["expiry"], "side": l["side"], "qty": l["qty"],
                           "entry": l["entry"], "exit": l["exit"]["price"], "exitTime": fmt(l["exit"]["ts"] + 60)[11:],
                           "exitReason": l["exit"]["reason"], "stale": l["stale"],
@@ -454,6 +579,12 @@ def run(strategy: dict, start: str, end: str) -> dict:
                 if all(l["exit"] for l in open_pos["legs"]):
                     close_position(open_pos, ts, "all legs closed")
                     open_pos = None
+            if open_pos and trend:
+                lvl, lbl = trend_level(trend)
+                c = spot_at[ts]
+                if (trend["side"] == "long" and c <= lvl) or (trend["side"] == "short" and c >= lvl):
+                    close_position(open_pos, ts, f"stop hit: {lbl} {lvl:.2f}")
+                    open_pos = None
             day_now = realized + (mtm(open_pos, ts) if open_pos else 0)
             if (tgt and day_now >= tgt) or (stop and day_now <= -stop):
                 if open_pos:
@@ -471,6 +602,22 @@ def run(strategy: dict, start: str, end: str) -> dict:
                 continue
             # 2) signals
             want = None
+            if trend and trend.get("carried") and not open_pos:  # overnight filter: re-open if still beyond the stop
+                lvl, lbl = trend_level(trend)
+                c = spot_at[ts]
+                if (trend["side"] == "long" and c > lvl) or (trend["side"] == "short" and c < lvl):
+                    if cycles < max_cycles:
+                        pos, err = open_position(trend["side"], ts, f"re-entry: trend from {trend['since']} still above stop {lvl:.2f} ({lbl})"
+                                                 if trend["side"] == "long" else f"re-entry: trend from {trend['since']} still below stop {lvl:.2f} ({lbl})")
+                        if err:
+                            warnings.append(f"{x} {fmt(ts + 60)[11:]}: re-entry skipped ({err})")
+                            trend = None
+                        else:
+                            open_pos = pos
+                            cycles += 1
+                else:
+                    warnings.append(f"{x}: trend from {trend['since']} ended before re-entry (index {c:.2f} beyond stop {lvl:.2f})")
+                    trend = None
             if mode == "time":
                 if not open_pos and cycles < max_cycles and mm <= t_last_entry and (cycles == 0 or s.get("reenter")):
                     want = "time"
@@ -496,6 +643,9 @@ def run(strategy: dict, start: str, end: str) -> dict:
                     cycles += 1
         if open_pos:  # data ended before square-off
             close_position(open_pos, minute_ts[-1], "end of data")
+        if trend and not trend.get("carried"):
+            trend = None
         trades += day_trades
         days_out.append({"date": x, "pnl": round(realized, 2), "trades": len(day_trades), "stopped": stopped})
-    return {"trades": trades, "days": days_out, "warnings": warnings[:200]}
+    return {"trades": trades, "days": days_out, "warnings": warnings[:200],
+            "state": {"trend": trend, "realized": round(acct["realized"], 2), "hwm": round(acct["hwm"], 2)}}
