@@ -396,15 +396,27 @@ export default function Backtest() {
               </section>
               <section className="bcard">
                 <h4>Trades ({res.trades.length})</h4>
+                <p className="muted small">
+                  Signal = what the index rule said. Position = the option order placed for that signal (from your legs:
+                  {' '}{s.legs.map((l, i) => s.type === 'time' ? `${l.side} ${l.opt}` : `long → ${l.side} ${l.optLong}, short → ${l.side} ${l.optShort}`).join('; ')}).
+                  Click a row for prices of each leg.
+                </p>
                 <table className="tbl trades">
-                  <thead><tr><th>Date</th><th>Side</th><th>Entry</th><th>Exit</th><th>Legs</th><th>Exit reason</th><th>P&L</th></tr></thead>
+                  <thead><tr><th>Date</th><th>Signal</th><th>Entry</th><th>Exit</th><th>Position (option orders)</th><th>Exit reason</th><th>P&L</th></tr></thead>
                   <tbody>
                     {res.trades.map((t, i) => (
                       <Fragment key={i}>
                         <tr className="click" onClick={() => setOpen(open === i ? null : i)}>
-                          <td>{t.date}</td><td className={t.side === 'long' ? 'pos' : t.side === 'short' ? 'neg' : ''}>{t.side}</td>
+                          <td>{t.date}</td>
+                          <td>{t.side === 'long' ? <span className="sig up">▲ Long (bullish)</span> : t.side === 'short' ? <span className="sig dn">▼ Short (bearish)</span> : <span className="sig">⏱ Time entry</span>}</td>
                           <td>{t.entryTime}<small> @{t.entrySpot}</small></td><td>{t.exitTime}<small> @{t.exitSpot}</small></td>
-                          <td>{t.legs.map((l: any) => `${l.side === 'SELL' ? 'S' : 'B'} ${l.strike}${l.opt}`).join(', ')}</td>
+                          <td>{t.legs.map((l: any, j: number) => (
+                            <div key={j} className="legline">
+                              <span className={`tag ${l.side === 'SELL' ? 's' : 'b'}`}>{l.side}</span>{' '}
+                              <b>{l.opt === 'PE' ? 'PUT' : 'CALL'}</b> {l.strike} <span className="muted">({l.opt}, {l.qty} qty)</span>
+                              <span className="muted"> · {l.entry} → {l.exit}</span>
+                            </div>
+                          ))}</td>
                           <td>{t.exitReason}</td><td className={t.pnl >= 0 ? 'pos' : 'neg'}>{inr(t.pnl, 0)}</td>
                         </tr>
                         {open === i && (

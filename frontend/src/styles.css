@@ -240,3 +240,5 @@ nav a { cursor: pointer; }
 .tbl small { color: var(--muted); }
 .warn { margin-top: 10px; font-size: 12px; color: #92400e; }
 @media (max-width: 1000px) { .btcols { grid-template-columns: 1fr; } .bcard.sticky { position: static; } .cgrid { grid-template-columns: 1fr; } .kpis { grid-template-columns: repeat(2, 1fr); } }
+.sig { font-weight: 600; white-space: nowrap; } .sig.up { color: var(--green); } .sig.dn { color: var(--red); }
+.legline { white-space: nowrap; }
