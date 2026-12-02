@@ -47,14 +47,39 @@ def _daily_fetch(und: str) -> dict:
         return v
 
 
-def _run_items(items, d, label):
+def _idx_missing(items, x: date) -> list:
+    """Index/VIX: a day counts as present only if candle rows exist (a 'fetched' mark with no rows
+    means an earlier download came back empty and must be retried)."""
+    t0, t1 = D.ist_ts(x, 9, 15), D.ist_ts(x, 15, 29)
+    out = []
+    with D._lock:
+        for it in items:
+            if not D._db.execute("SELECT 1 FROM candles WHERE key=? AND ts BETWEEN ? AND ? LIMIT 1", (it[0], t0, t1)).fetchone():
+                out.append(it)
+    return out
+
+
+def _run_items(items, d, label, check: list[date] | None = None):
+    """Download items for the window starting at d. `check` = trading days the window must cover;
+    an item is re-downloaded if ANY of those days is missing (not just the first one)."""
     from .store import get_store
-    if get_store() and D.missing(items, d):  # skip what an earlier run already put in R2
-        try:
-            D.fill_from_store(items, d)
-        except Exception:  # noqa: BLE001
-            pass
-    todo = D.missing(items, d)
+    days = check or [d]
+    is_idx = not D._is_fo(items[0][0])
+
+    def todo_now():
+        miss: dict = {}
+        for x in days:
+            for it in (_idx_missing(items, x) if is_idx else D.missing(items, x)):
+                miss.setdefault(it[0], it)
+        return list(miss.values())
+    if get_store() and todo_now():  # load what an earlier run already put in R2
+        probe = sorted({days[min(i, len(days) - 1)] for i in range(0, len(days) + 6, 7)})
+        for x in probe:
+            try:
+                D.fill_from_store(items, x)
+            except Exception:  # noqa: BLE001
+                pass
+    todo = todo_now()
     status["done"] += len(items) - len(todo)
     for key, expired, last in todo:
         while True:
@@ -90,6 +115,12 @@ def _maybe_upload(force: bool = False) -> None:
         status["error"] = f"R2 upload failed: {e}"
 
 
+def _tdays(und: str, a: date, b: date) -> list[date]:
+    """Completed trading days in [a, b]."""
+    return [date.fromisoformat(x) for x in D.trading_days(und) if a.isoformat() <= x <= b.isoformat()
+            and D.day_closed(date.fromisoformat(x))] or [a]
+
+
 def _plan():
     """Build the work list: [(label, items, fetch_day)]."""
     jobs = []
@@ -99,21 +130,27 @@ def _plan():
         for key in (D.INDICES[und]["key"], D.VIX_KEY):
             d = START
             while d <= today:
-                jobs.append((f"{und} index {d:%b %Y}", [(key, False, None)], d, d))
+                jobs.append((f"{und} index {d:%b %Y}", [(key, False, None)], d, _tdays(und, d, min(d + timedelta(days=20), today))))
                 d += timedelta(days=21)
     per_und = {}
     for und in UNDERLYINGS:
         hl = _daily_ranges(und)
         lst = []
         exps = [e for e in D.all_expiries(und) if START.isoformat() <= e <= (today + timedelta(days=35)).isoformat()]
+        allx = D.all_expiries(und)
         for e in sorted(exps, reverse=True):
             ed = date.fromisoformat(e)
-            lo_d, hi_d = (ed - timedelta(days=27)).isoformat(), min(ed, today).isoformat()
+            # cover every day this expiry is the NEAREST one: from the day after the previous expiry
+            # (monthly-only BANKNIFTY gaps can be 35+ days), and at least the last 27 days before expiry
+            prev = max((x for x in allx if x < e), default=None)
+            first = min(date.fromisoformat(prev) + timedelta(days=1) if prev else ed, ed - timedelta(days=27))
+            first = max(first, START)
+            lo_d, hi_d = first.isoformat(), min(ed, today).isoformat()
             vals = [v for k, v in hl.items() if lo_d <= k <= hi_d]
             if not vals:
                 continue
             lo, hi = min(v[0] for v in vals), max(v[1] for v in vals)
-            lst.append((und, e, ed, lo, hi))
+            lst.append((und, e, ed, lo, hi, first))
         per_und[und] = lst
     # interleave NIFTY / BANKNIFTY, newest first
     opt = []
@@ -138,13 +175,13 @@ def _one_pass() -> bool:
         jobs, opt = _plan()
         status["phase"] = "index & VIX"
         status["total"] = len(jobs)
-        for label, items, d, _ in jobs:
-            _run_items(items, d, label)
+        for label, items, d, check in jobs:
+            _run_items(items, d, label, check)
         status["phase"] = "listing contracts"
         opt_jobs = []
-        for und, e, ed, lo, hi in opt:
-            fetch_day = max(ed - timedelta(days=20), START)
-            if fetch_day > D.today_ist():
+        for und, e, ed, lo, hi, first in opt:
+            end = min(ed, D.today_ist())
+            if first > end:
                 continue
             while True:
                 try:
@@ -158,11 +195,16 @@ def _one_pass() -> bool:
             step = min((b - a for a, b in zip(strikes, strikes[1:]) if b > a), default=50)
             expired = D.is_expired(und, e)
             items = [(c["key"], expired, ed) for c in cons if lo - MARGIN * step <= c["strike"] <= hi + MARGIN * step]
-            opt_jobs.append((f"{und} {ed:%d %b %Y} expiry", items, fetch_day))
-            status["total"] += len(items)
+            # windows of 21 days (each download covers its day + 20 days, Upstox allows max 1 month)
+            d0 = first
+            while d0 <= end:
+                d1 = min(d0 + timedelta(days=20), end)
+                opt_jobs.append((f"{und} {ed:%d %b %Y} expiry", items, d0, _tdays(und, d0, d1)))
+                status["total"] += len(items)
+                d0 = d1 + timedelta(days=1)
         status["phase"] = "option contracts"
-        for label, items, fetch_day in opt_jobs:
-            _run_items(items, fetch_day, label)
+        for label, items, fetch_day, check in opt_jobs:
+            _run_items(items, fetch_day, label, check)
         _maybe_upload(force=True)
         status.update(state="complete", current="", phase="done")
         return True
