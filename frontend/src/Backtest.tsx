@@ -18,6 +18,8 @@ export type Strategy = {
   maxTrades: number; dayProfit: number; dayLoss: number; reenter?: boolean
   trendStop?: { on: boolean; atrPeriod: number; atrMult: number; trailDays: number; carry: boolean }
   sizing?: { mode: 'fixed' | 'risk'; capital: number; riskPct: number }
+  confirmSTPivot?: boolean
+  confirmCfg?: { period: number; mult: number; interval: string }
 }
 
 const close: Operand = { type: 'candle', field: 'close' }
@@ -352,6 +354,26 @@ export default function Backtest() {
             <section className="bcard">
               <h4>Entry conditions</h4>
               <PairsEdit pairs={s.entry} set={(entry) => up({ entry })} join={s.join} setJoin={(join) => up({ join })} entryWord="Entry" />
+              {(() => {
+                const cc = s.confirmCfg || { period: 7, mult: 3, interval: '5m' }
+                const setC = (p: Partial<typeof cc>) => up({ confirmCfg: { ...cc, ...p } })
+                return (<div className="confirmbox">
+                  <label className="chk top"><input type="checkbox" checked={!!s.confirmSTPivot} onChange={(e) => up({ confirmSTPivot: e.target.checked, confirmCfg: cc })} />
+                    <b>Confirm with SuperTrend + Pivot</b> <span className="muted">(combine with the conditions above)</span></label>
+                  {s.confirmSTPivot && <>
+                    <div className="lgrid">
+                      <label>SuperTrend period<input type="number" min={1} value={cc.period} onChange={(e) => setC({ period: Math.max(1, +e.target.value) })} /></label>
+                      <label>Multiplier<input type="number" min={0.5} step={0.5} value={cc.mult} onChange={(e) => setC({ mult: +e.target.value })} /></label>
+                      <label>SuperTrend candles<select value={cc.interval} onChange={(e) => setC({ interval: e.target.value })}>{INTERVALS.map((v) => <option key={v} value={v}>{v.replace('m', ' min').replace('1h', '1 hour')}</option>)}</select></label>
+                    </div>
+                    <p className="muted small">
+                      Buy only when the conditions above are true <b>and</b> close is above previous-day Pivot R1 <b>and</b> above SuperTrend({cc.period},{cc.mult}) on {cc.interval} candles.
+                      Sell side: below S1 and below SuperTrend. “Crosses” in the conditions above is treated as “above/below”, so the trade starts when all agree.
+                      With the trend stop’s next-day re-entry, the re-entry also waits for this confirmation (until “No new trade after”).
+                    </p>
+                  </>}
+                </div>)
+              })()}
               <label className="chk top"><input type="checkbox" checked={s.useExit} onChange={(e) => up({ useExit: e.target.checked })} /> Exit conditions <span className="muted">(optional)</span></label>
               {s.useExit && <PairsEdit pairs={s.exit} set={(exit) => up({ exit })} entryWord="Exit" />}
             </section>

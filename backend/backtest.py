@@ -151,6 +151,32 @@ def pivots(prev_day: list[tuple]) -> dict[str, float]:
             "R3": h + 2 * (pp - l), "S3": l - 2 * (h - pp), "PDH": h, "PDL": l, "PDC": c}
 
 
+def resample(bars: list[dict], n: int, tf: int) -> tuple[list[dict], list[int]]:
+    """Group n-minute bars into tf-minute bars (same 09:15 alignment); owner[i] = group of bar i."""
+    groups: list[dict] = []
+    owner: list[int] = []
+    for b in bars:
+        key = (b["day"], (b["slot"] * n) // tf)
+        if groups and groups[-1]["key"] == key:
+            g = groups[-1]
+            g["h"], g["l"], g["c"], g["end"] = max(g["h"], b["h"]), min(g["l"], b["l"]), b["c"], b["end"]
+        else:
+            groups.append({"key": key, "o": b["o"], "h": b["h"], "l": b["l"], "c": b["c"], "end": b["end"]})
+        owner.append(len(groups) - 1)
+    return groups, owner
+
+
+def on_higher_tf(bars: list[dict], n: int, tf: int, fn) -> list[float | None]:
+    """Indicator on tf-minute candles, mapped to each n-minute bar using only tf candles already closed."""
+    groups, owner = resample(bars, n, tf)
+    vals = fn(groups)
+    out = []
+    for i, g in enumerate(owner):
+        closed = i + 1 == len(owner) or owner[i + 1] != g  # bar i is the last bar of its tf candle
+        out.append(vals[g] if closed else (vals[g - 1] if g > 0 else None))
+    return out
+
+
 class Daily:
     """Daily candles; every value for day x uses only days strictly before x (no look-ahead)."""
 
@@ -180,7 +206,7 @@ class Daily:
 
 
 def operand_series(op: dict, bars: list[dict], day_piv: list[dict | None], bar_day: list[str] | None = None,
-                   daily: Daily | None = None) -> list[float | None]:
+                   daily: Daily | None = None, n: int = 1) -> list[float | None]:
     t = op.get("type", "candle")
     field = {"open": "o", "high": "h", "low": "l", "close": "c"}.get(op.get("field", "close"), "c")
     closes = [b["c"] for b in bars]
@@ -195,6 +221,9 @@ def operand_series(op: dict, bars: list[dict], day_piv: list[dict | None], bar_d
     if t == "rsi":
         return rsi(closes, int(op.get("period", 14)))
     if t == "supertrend":
+        tf = int(op.get("tf", 0) or 0)
+        if tf > n:
+            return on_higher_tf(bars, n, tf, lambda g: supertrend(g, int(op.get("period", 7)), float(op.get("mult", 3))))
         return supertrend(bars, int(op.get("period", 7)), float(op.get("mult", 3)))
     if t == "pivot":
         lvl = op.get("level", "PP")
@@ -390,6 +419,24 @@ def run(strategy: dict, start: str, end: str) -> dict:
     trend = st_in.get("trend") if carry else None
     acct = {"realized": float(st_in.get("realized", 0) or 0)}
     acct["hwm"] = max(float(st_in.get("hwm", 0) or 0), capital + acct["realized"])
+    # optional confirmation: previous-day pivot (R1 / S1) + SuperTrend on its own candle interval.
+    # When on, every entry needs the main rules AND the confirmation; crossing rules become "above/below"
+    # so the entry fires when all are true together.
+    confirm = mode == "indicator" and bool(s.get("confirmSTPivot"))
+    conf_rules: list[dict] = []
+    if confirm:
+        cc = s.get("confirmCfg") or {}
+        st_op = {"type": "supertrend", "period": int(cc.get("period", 7)), "mult": float(cc.get("mult", 3)),
+                 "tf": INTERVALS.get(cc.get("interval", "5m"), 5)}
+        cl = {"type": "candle", "field": "close"}
+        conf_rules = [
+            {"long": {"lhs": cl, "op": "above", "rhs": {"type": "pivot", "level": cc.get("longLevel", "R1")}},
+             "short": {"lhs": cl, "op": "below", "rhs": {"type": "pivot", "level": cc.get("shortLevel", "S1")}}},
+            {"long": {"lhs": cl, "op": "above", "rhs": st_op}, "short": {"lhs": cl, "op": "below", "rhs": st_op}},
+        ]
+        state_op = {"crosses_above": "above", "crosses_below": "below"}
+        entry_rules = [{k: ({**c, "op": state_op.get(c["op"], c["op"])} if isinstance(c, dict) and "op" in c else c)
+                        for k, c in r.items()} for r in entry_rules]
     daily_ops = any(c[k].get("type") in ("dhigh", "dlow", "datr")
                     for r in entry_rules + exit_rules for side in ("long", "short") if (c := r.get(side)) for k in ("lhs", "rhs"))
     daily = Daily(D.daily_candles(und)) if (use_trend or daily_ops) else None
@@ -421,12 +468,12 @@ def run(strategy: dict, start: str, end: str) -> dict:
         piv_by_day[x] = pivots(minutes_by_day[prev[-1]]) if prev else None
     day_piv = [piv_by_day[x] for x in bar_day]
     cache: dict[int, list] = {}
-    for r in entry_rules + exit_rules:
+    for r in entry_rules + exit_rules + conf_rules:
         for side in ("long", "short"):
             c = r.get(side)
             if c:
                 for k in ("lhs", "rhs"):
-                    cache[id(c[k])] = operand_series(c[k], bars, day_piv, bar_day, daily)
+                    cache[id(c[k])] = operand_series(c[k], bars, day_piv, bar_day, daily, n)
 
     trades, days_out, warnings = [], [], []
     bar_idx_by_day: dict[str, list[int]] = {}
@@ -640,14 +687,20 @@ def run(strategy: dict, start: str, end: str) -> dict:
                 continue
             # 2) signals
             want = None
-            if trend and trend.get("carried") and not open_pos and not reentry_checked:  # overnight filter
-                reentry_checked = True
+            if trend and trend.get("carried") and not open_pos and not reentry_checked and (
+                    not confirm or (ts in closes and mm <= t_last_entry)):  # overnight filter
                 lvl, lbl = trend_level(trend)
                 c = spot_at[ts]
-                if (trend["side"] == "long" and c > lvl) or (trend["side"] == "short" and c < lvl):
+                ok = (trend["side"] == "long" and c > lvl) or (trend["side"] == "short" and c < lvl)
+                if ok and confirm and not eval_rules(conf_rules, trend["side"], cache, closes[ts], "AND"):
+                    pass  # trend still on: wait for SuperTrend + pivot confirmation at a later candle close
+                elif ok:
+                    reentry_checked = True
                     if cycles < max_cycles:
                         pos, err = open_position(trend["side"], ts, f"re-entry: trend from {trend['since']} still above stop {lvl:.2f} ({lbl})"
                                                  if trend["side"] == "long" else f"re-entry: trend from {trend['since']} still below stop {lvl:.2f} ({lbl})")
+                        if confirm and not err:
+                            pos["reason"] += " + SuperTrend/pivot confirmed"
                         if err:
                             warnings.append(f"{x} {fmt(ts + 60)[11:]}: re-entry skipped ({err})")
                             trend = None
@@ -655,6 +708,7 @@ def run(strategy: dict, start: str, end: str) -> dict:
                             open_pos = pos
                             cycles += 1
                 else:
+                    reentry_checked = True
                     warnings.append(f"{x}: trend from {trend['since']} ended before re-entry (index {c:.2f} beyond stop {lvl:.2f})")
                     trend = None
             if mode == "time":
@@ -662,8 +716,10 @@ def run(strategy: dict, start: str, end: str) -> dict:
                     want = "time"
             elif ts in closes:
                 i = closes[ts]
-                go_long = tx in ("both", "long") and eval_rules(entry_rules, "long", cache, i, joiner)
-                go_short = tx in ("both", "short") and eval_rules(entry_rules, "short", cache, i, joiner)
+                go_long = tx in ("both", "long") and eval_rules(entry_rules, "long", cache, i, joiner) and (
+                    not confirm or eval_rules(conf_rules, "long", cache, i, "AND"))
+                go_short = tx in ("both", "short") and eval_rules(entry_rules, "short", cache, i, joiner) and (
+                    not confirm or eval_rules(conf_rules, "short", cache, i, "AND"))
                 if open_pos:
                     side = open_pos["side"]
                     ex = eval_rules(exit_rules, side, cache, i, joiner) if exit_rules else False
@@ -674,7 +730,8 @@ def run(strategy: dict, start: str, end: str) -> dict:
                 if not open_pos and cycles < max_cycles and mm <= t_last_entry:
                     want = "long" if go_long else "short" if go_short else None
             if want:
-                pos, err = open_position(want if want != "time" else "time", ts, "start time" if want == "time" else "entry signal")
+                pos, err = open_position(want if want != "time" else "time", ts, "start time" if want == "time" else (
+                    "entry signal + SuperTrend/pivot confirmed" if confirm else "entry signal"))
                 if err:
                     warnings.append(f"{x} {fmt(ts + 60)[11:]}: skipped entry ({err})")
                 else:
