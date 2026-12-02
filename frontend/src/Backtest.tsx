@@ -19,7 +19,7 @@ export type Strategy = {
   trendStop?: { on: boolean; atrPeriod: number; atrMult: number; trailDays: number; carry: boolean }
   sizing?: { mode: 'fixed' | 'risk'; capital: number; riskPct: number }
   confirmSTPivot?: boolean
-  confirmCfg?: { period: number; mult: number; interval: string }
+  confirmCfg?: { period: number; mult: number; interval: string; longLevel?: string; shortLevel?: string }
 }
 
 const close: Operand = { type: 'candle', field: 'close' }
@@ -60,6 +60,7 @@ const TURTLE: Strategy = {
 }
 const TEMPLATES: [string, Strategy][] = [['Supertrend + Pivot (intraday options)', DEFAULT], ['Turtle Breakout – 20-day high, long only', TURTLE]]
 const INDICATORS: Record<string, string> = { candle: 'Candle', number: 'Number', supertrend: 'SuperTrend', ema: 'EMA', sma: 'SMA', rsi: 'RSI', pivot: 'Pivot Point', dhigh: 'N-day high (daily)', dlow: 'N-day low (daily)' }
+const PIV_LEVELS = ['PP', 'R1', 'R2', 'R3', 'S1', 'S2', 'S3', 'PDH', 'PDL', 'PDC']
 const OPS: Record<string, string> = { above: 'Higher than', below: 'Less than', crosses_above: 'Crosses Above', crosses_below: 'Crosses Below' }
 const INTERVALS = ['1m', '3m', '5m', '10m', '15m', '30m', '1h']
 const DAYS = ['MON', 'TUE', 'WED', 'THU', 'FRI']
@@ -355,7 +356,7 @@ export default function Backtest() {
               <h4>Entry conditions</h4>
               <PairsEdit pairs={s.entry} set={(entry) => up({ entry })} join={s.join} setJoin={(join) => up({ join })} entryWord="Entry" />
               {(() => {
-                const cc = s.confirmCfg || { period: 7, mult: 3, interval: '5m' }
+                const cc = { longLevel: 'R1', shortLevel: 'S1', ...(s.confirmCfg || { period: 7, mult: 3, interval: '5m' }) }
                 const setC = (p: Partial<typeof cc>) => up({ confirmCfg: { ...cc, ...p } })
                 return (<div className="confirmbox">
                   <label className="chk top"><input type="checkbox" checked={!!s.confirmSTPivot} onChange={(e) => up({ confirmSTPivot: e.target.checked, confirmCfg: cc })} />
@@ -366,10 +367,36 @@ export default function Backtest() {
                       <label>Multiplier<input type="number" min={0.5} step={0.5} value={cc.mult} onChange={(e) => setC({ mult: +e.target.value })} /></label>
                       <label>SuperTrend candles<select value={cc.interval} onChange={(e) => setC({ interval: e.target.value })}>{INTERVALS.map((v) => <option key={v} value={v}>{v.replace('m', ' min').replace('1h', '1 hour')}</option>)}</select></label>
                     </div>
+                    <div className="cond">
+                      <div className="clabel pos">▲ Long (BUY) confirmation – all must be true</div>
+                      <div className="confrow">
+                        <span>Candle close</span><b>Higher than</b>
+                        <select value={cc.longLevel} onChange={(e) => setC({ longLevel: e.target.value })}>{PIV_LEVELS.map((l) => <option key={l}>{l}</option>)}</select>
+                        <span className="muted">(previous-day pivot)</span>
+                      </div>
+                      <div className="confand">AND</div>
+                      <div className="confrow">
+                        <span>Candle close</span><b>Higher than</b><span>SuperTrend({cc.period}, {cc.mult}) on {cc.interval} candles</span>
+                        <span className="muted">(SuperTrend is up / green)</span>
+                      </div>
+                    </div>
+                    <div className="cond">
+                      <div className="clabel neg">▼ Short (SELL) confirmation – all must be true</div>
+                      <div className="confrow">
+                        <span>Candle close</span><b>Less than</b>
+                        <select value={cc.shortLevel} onChange={(e) => setC({ shortLevel: e.target.value })}>{PIV_LEVELS.map((l) => <option key={l}>{l}</option>)}</select>
+                        <span className="muted">(previous-day pivot)</span>
+                      </div>
+                      <div className="confand">AND</div>
+                      <div className="confrow">
+                        <span>Candle close</span><b>Less than</b><span>SuperTrend({cc.period}, {cc.mult}) on {cc.interval} candles</span>
+                        <span className="muted">(SuperTrend is down / red)</span>
+                      </div>
+                      {s.transaction === 'long' && <p className="muted small">Transaction type is “Only long”, so the short side is not traded. Choose “Both side” to use it.</p>}
+                    </div>
                     <p className="muted small">
-                      Buy only when the conditions above are true <b>and</b> close is above previous-day Pivot R1 <b>and</b> above SuperTrend({cc.period},{cc.mult}) on {cc.interval} candles.
-                      Sell side: below S1 and below SuperTrend. “Crosses” in the conditions above is treated as “above/below”, so the trade starts when all agree.
-                      With the trend stop’s next-day re-entry, the re-entry also waits for this confirmation (until “No new trade after”).
+                      The trade is taken only when your entry conditions above <b>and</b> this confirmation are true on the same candle close.
+                      “Crosses” above is treated as “higher/less than” so all can agree. Next-day trend re-entry also waits for this confirmation (until “No new trade after”).
                     </p>
                   </>}
                 </div>)

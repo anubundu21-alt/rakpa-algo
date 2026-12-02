@@ -242,3 +242,7 @@ nav a { cursor: pointer; }
 @media (max-width: 1000px) { .btcols { grid-template-columns: 1fr; } .bcard.sticky { position: static; } .cgrid { grid-template-columns: 1fr; } .kpis { grid-template-columns: repeat(2, 1fr); } }
 .sig { font-weight: 600; white-space: nowrap; } .sig.up { color: var(--green); } .sig.dn { color: var(--red); }
 .legline { white-space: nowrap; }
+
+.confrow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 0; }
+.confrow select { width: auto; }
+.confand { font-size: 11px; font-weight: 700; color: var(--muted, #6b7280); padding-left: 2px; }
