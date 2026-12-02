@@ -263,3 +263,21 @@ nav a { cursor: pointer; }
 .bcard .sentence input[type=number] { width: 70px; }
 .bcard .sentence input[type=time], .bcard .sentence select { width: auto; }
 .tbl.legs select { min-width: 170px; }
+
+/* single-day Batman: one clean column */
+.bdwrap { max-width: 1180px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+.bd { display: flex; flex-direction: column; gap: 12px; }
+.bd h4 { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.stepn { display: inline-flex; width: 24px; height: 24px; border-radius: 50%; background: #2563eb; color: #fff; align-items: center; justify-content: center; font-size: 13px; }
+.bdrow { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 10px; }
+.bdrow label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: #4b5563; }
+.datebox { display: flex; gap: 6px; align-items: center; }
+.datebox input { flex: 1; min-width: 0; }
+.expchips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.expchips button { display: flex; flex-direction: column; align-items: flex-start; padding: 8px 12px; border: 1px solid #d1d5db; border-radius: 8px; background: #fff; cursor: pointer; }
+.expchips button small { color: #16a34a; font-size: 11px; }
+.expchips button.notready { opacity: .55; }
+.expchips button.notready small { color: #6b7280; }
+.expchips button.on { border-color: #2563eb; background: #eff6ff; box-shadow: 0 0 0 1px #2563eb; }
+.warnbox { background: #fff7ed; border: 1px solid #fed7aa; color: #9a3412; padding: 10px 12px; border-radius: 8px; margin: 8px 0; }
+@media (max-width: 760px) { .bdrow { grid-template-columns: 1fr 1fr; } }

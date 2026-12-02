@@ -4,8 +4,10 @@ import { EChart, payoffOption } from './charts'
 import { analyse, inr, type PLeg } from './lib'
 
 type Leg = { side: 'BUY' | 'SELL'; type: 'CE' | 'PE'; strike: number; lots: number; delta: number }
-type ChainRow = { strike: number; CE?: { ltp: number; delta: number | null; age: number }; PE?: { ltp: number; delta: number | null; age: number } }
+type Quote = { ltp: number; delta: number | null; age: number }
+type ChainRow = { strike: number; CE?: Quote; PE?: Quote }
 type Lim = { on: boolean; mode: 'pct_margin' | 'amount' | 'pct_credit'; value: number }
+type Exp = { expiry: string; dte: number; monthly: boolean; ready?: boolean }
 
 const BATMAN_LEGS: Leg[] = [
   { side: 'BUY', type: 'PE', strike: 0, lots: 1, delta: 20 }, { side: 'SELL', type: 'PE', strike: 0, lots: 2, delta: 16 },
@@ -19,6 +21,7 @@ const post = async (url: string, body: any) => {
   if (!r.ok) throw new Error(j.detail || 'Failed')
   return j
 }
+const fmtDay = (e: string) => new Date(e + 'T00:00:00').toLocaleDateString('en-IN', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' })
 const fmtExp = (e: string) => new Date(e + 'T00:00:00').toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })
 
 export default function BatmanDay() {
@@ -27,7 +30,7 @@ export default function BatmanDay() {
   const [day, setDay] = useState<string>(load('day', ''))
   const [time, setTime] = useState<string>(load('time', '09:30'))
   const [minDte, setMinDte] = useState<number>(load('minDte', 30))
-  const [exps, setExps] = useState<{ expiry: string; dte: number; monthly: boolean }[]>([])
+  const [exps, setExps] = useState<{ day: string; list: Exp[] } | null>(null)
   const [expiry, setExpiry] = useState<string>('')
   const [legs, setLegs] = useState<Leg[]>(load('legs', BATMAN_LEGS))
   const [setup, setSetup] = useState<any>(null)
@@ -38,41 +41,44 @@ export default function BatmanDay() {
   const [exitTime, setExitTime] = useState<string>(load('exitTime', '15:00'))
   const [holdDays, setHoldDays] = useState<number>(load('holdDays', 1))
   const [res, setRes] = useState<any>(null)
+  const req = useRef(0) // only the latest request may update the page
   const prevDte = useRef<number | null>(null)
-  useEffect(() => { const e = exps.find((x) => x.expiry === expiry); if (e) prevDte.current = e.dte }, [expiry, exps])
-  useEffect(() => { prevDte.current = null }, [minDte])
 
   useEffect(() => { save('index', index); save('day', day); save('time', time); save('minDte', minDte); save('legs', legs.map((l) => ({ ...l, strike: 0 }))) }, [index, day, time, minDte, legs])
   useEffect(() => { save('tp', tp); save('sl', sl); save('exitTime', exitTime); save('holdDays', holdDays) }, [tp, sl, exitTime, holdDays])
 
-  // trading days
+  // trading days (weekday sessions only)
   useEffect(() => {
     fetch(`/api/days?index=${index}`).then((r) => r.json()).then((d: string[]) => {
-      setDays(d)
-      if (!day || !d.includes(day)) setDay(d[d.length - 2] || d[d.length - 1])
+      const wd = d.filter((x) => { const g = new Date(x + 'T00:00:00').getDay(); return g > 0 && g < 6 })
+      setDays(wd)
+      if (!day || !wd.includes(day)) setDay(wd[wd.length - 2] || wd[wd.length - 1])
     }).catch(() => setErr('Could not load trading days'))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [index])
 
-  // step 2: expiries with >= minDte days
+  // step 1: expiries with >= minDte days for this date (marked ready when prices are stored)
   useEffect(() => {
-    if (!day) return
-    setExps([]); setSetup(null); setRes(null)
-    fetch(`/api/pos/expiries?index=${index}&date=${day}&min_dte=${minDte}`).then((r) => r.json()).then((x) => {
-      setExps(x)
-      // keep the same expiry if still listed and ≥ min days; else the one with the closest days-to-expiry
-      setExpiry((cur) => {
-        if (x.some((e: any) => e.expiry === cur)) return cur
-        const want = prevDte.current ?? minDte
-        const best = x.reduce((a: any, e: any) => (!a || Math.abs(e.dte - want) < Math.abs(a.dte - want) ? e : a), null)
-        return best?.expiry || ''
-      })
+    if (!day || (days.length && !days.includes(day))) return
+    const id = ++req.current
+    setExps(null); setSetup(null); setRes(null); setErr('')
+    fetch(`/api/pos/expiries?index=${index}&date=${day}&min_dte=${minDte}`).then((r) => r.json()).then((x: Exp[]) => {
+      if (id !== req.current) return
+      setExps({ day, list: x })
+      // keep the expiry if still listed; else the ready one closest to the previous days-to-expiry (or the minimum)
+      const want = prevDte.current ?? minDte
+      const pool = x.filter((e) => e.ready !== false) // never auto-pick an expiry without prices
+      const keep = x.find((e) => e.expiry === expiry && e.ready !== false)
+      const best = keep || pool.reduce((a: Exp | null, e) => (!a || Math.abs(e.dte - want) < Math.abs(a.dte - want) ? e : a), null)
+      setExpiry(best?.expiry || '')
     }).catch(() => setErr('Could not load expiries'))
-  }, [index, day, minDte])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [index, day, minDte, days.length])
 
-  // step 3: strikes + pre-filled legs (by delta)
+  // step 2: strikes + pre-filled legs (by delta) — reloads whenever date, expiry or entry time changes
   const loadLegs = async (fixed?: Leg[]) => {
-    if (!day || !expiry) return
+    if (!day || !expiry || exps?.day !== day) return
+    const id = ++req.current
     setErr(''); setRes(null); setBusy(fixed ? 'Updating…' : 'Loading strikes and prices…')
     try {
       const j = await post('/api/pos/setup', {
@@ -80,15 +86,20 @@ export default function BatmanDay() {
         legs: legs.map((l) => ({ side: l.side, type: l.type, delta: l.delta, lots: l.lots })),
         fixed: fixed ? fixed.map((l) => ({ side: l.side, type: l.type, strike: l.strike, lots: l.lots, delta: l.delta })) : null,
       })
+      if (id !== req.current) return
       setSetup(j)
       if (!fixed) setLegs(legs.map((l, i) => ({ ...l, strike: j.legs[i]?.strike ?? l.strike })))
-    } catch (e: any) { setErr(e.message); setSetup(null) } finally { setBusy('') }
+    } catch (e: any) { if (id === req.current) { setErr(e.message); setSetup(null) } } finally { if (id === req.current) setBusy('') }
   }
-  useEffect(() => { if (expiry) loadLegs() /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [expiry, time])
+  useEffect(() => {
+    const e = exps?.list.find((x) => x.expiry === expiry)
+    if (e) prevDte.current = e.dte
+    loadLegs()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [expiry, time, exps])
 
   const chain: ChainRow[] = setup?.chain || []
   const byStrike = useMemo(() => new Map(chain.map((r) => [r.strike, r])), [chain])
-  const priceOf = (l: Leg) => byStrike.get(l.strike)?.[l.type]?.ltp
   const editLeg = (i: number, p: Partial<Leg>) => {
     const next = legs.map((l, j) => (j === i ? { ...l, ...p } : l))
     setLegs(next); setRes(null)
@@ -96,6 +107,7 @@ export default function BatmanDay() {
   }
 
   const run = async () => {
+    const id = ++req.current
     setErr(''); setRes(null); setBusy('Backtesting…')
     try {
       const j = await post('/api/pos/run', {
@@ -103,14 +115,12 @@ export default function BatmanDay() {
         legs: legs.map((l) => ({ side: l.side, type: l.type, strike: l.strike, lots: l.lots, delta: l.delta })),
         exit: { tp, sl, time: exitTime, holdDays },
       })
-      setRes(j)
-    } catch (e: any) { setErr(e.message) } finally { setBusy('') }
+      if (id === req.current) setRes(j)
+    } catch (e: any) { if (id === req.current) setErr(e.message) } finally { if (id === req.current) setBusy('') }
   }
-  const nextDay = (dir: number) => {
+  const step = (dir: number) => {
     const i = days.indexOf(day)
-    let j = i + dir
-    while (days[j] && new Date(days[j] + 'T00:00:00').getDay() % 6 === 0) j += dir // skip weekend sessions
-    if (days[j]) setDay(days[j])
+    if (days[i + dir]) setDay(days[i + dir])
   }
 
   const payoff = useMemo(() => {
@@ -121,132 +131,131 @@ export default function BatmanDay() {
     const atm = setup.legs.reduce((a: number, l: any) => a + (l.iv || 0), 0) / setup.legs.length || 0.13
     return analyse(pl, setup.spot, 0, atm, [setup.spot * 0.85, setup.spot * 1.15])
   }, [setup])
-  const unit = (m: Lim['mode']) => (m === 'amount' ? '₹' : m === 'pct_credit' ? '% of centre profit' : '% of margin')
   const amt = (l: Lim) => (!setup || !l.on || !l.value ? null : l.mode === 'amount' ? l.value : l.mode === 'pct_credit' ? (l.value / 100) * setup.credit : (l.value / 100) * setup.margin)
+  const list = exps?.day === day ? exps.list : []
+  const readyCount = list.filter((e) => e.ready).length
+  const sel = list.find((e) => e.expiry === expiry)
 
   return (
-    <div className="btcols">
-      <div className="btleft">
+    <div className="bd">
+      {/* ---------- 1 */}
+      <section className="bcard">
+        <h4><span className="stepn">1</span> Choose the day and the expiry</h4>
+        <div className="bdrow">
+          <label>Index<select value={index} onChange={(e) => setIndex(e.target.value)}><option>NIFTY</option><option>BANKNIFTY</option></select></label>
+          <label>Date
+            <span className="datebox">
+              <button className="btn small" title="Previous trading day" onClick={() => step(-1)}>◀</button>
+              <input type="date" value={day} onChange={(e) => setDay(e.target.value)} />
+              <button className="btn small" title="Next trading day" onClick={() => step(1)}>▶</button>
+            </span>
+          </label>
+          <label>Entry time<input type="time" value={time} onChange={(e) => setTime(e.target.value)} /></label>
+          <label>Min. days to expiry<input type="number" min={1} value={minDte} onChange={(e) => setMinDte(Math.max(1, +e.target.value))} /></label>
+        </div>
+        {day && days.length > 0 && !days.includes(day) && <p className="neg">{fmtDay(day)} is not a trading day — pick another date.</p>}
+        {list.length > 0 && <>
+          <div className="muted small">Expiry ({readyCount} of {list.length} have prices for {fmtDay(day)}):</div>
+          <div className="expchips">
+            {list.map((e) => (
+              <button key={e.expiry} className={`${e.expiry === expiry ? 'on' : ''} ${e.ready === false ? 'notready' : ''}`}
+                title={e.ready === false ? 'Prices not downloaded yet for this day' : ''} onClick={() => setExpiry(e.expiry)}>
+                <b>{fmtExp(e.expiry)}</b><small>{e.dte} days{e.monthly ? ' · monthly' : ''} · {e.ready === false ? '⏳ not ready' : '✓ ready'}</small>
+              </button>
+            ))}
+          </div>
+          {readyCount === 0 && <p className="warnbox">Prices for expiries {minDte}+ days away are not downloaded yet for this day (the download job is filling them). Try a later date, or lower “Min. days to expiry”.</p>}
+        </>}
+      </section>
+
+      {/* ---------- 2 */}
+      <section className="bcard">
+        <div className="hrow">
+          <h4><span className="stepn">2</span> Legs {setup && <span className="muted">— {fmtDay(day)} {setup.entryTime} · {index} {inr(setup.spot, 2)} · expiry {fmtExp(expiry)} ({sel?.dte} days)</span>}</h4>
+          {setup && <button className="btn small" disabled={!!busy} onClick={() => loadLegs()}>↺ Re-pick by delta</button>}
+        </div>
+        {busy && busy !== 'Backtesting…' && <p className="muted">{busy}</p>}
+        {err && !res && <p className="warnbox">{err}</p>}
+        {!setup && !busy && !err && <p className="muted">Pick an expiry above — the Batman legs are filled in automatically.</p>}
+        {setup && <>
+          <table className="tbl legs">
+            <thead><tr><th>Buy / Sell</th><th>Type</th><th>Strike · price · delta</th><th>Lots</th><th>Qty</th><th>Target Δ</th></tr></thead>
+            <tbody>{legs.map((l, i) => (
+              <tr key={i}>
+                <td><div className="seg">{(['BUY', 'SELL'] as const).map((x) => <button key={x} className={l.side === x ? (x === 'BUY' ? 'onb' : 'ons') : ''} onClick={() => editLeg(i, { side: x })}>{x}</button>)}</div></td>
+                <td><select value={l.type} onChange={(e) => editLeg(i, { type: e.target.value as any })}><option value="PE">PE (put)</option><option value="CE">CE (call)</option></select></td>
+                <td><select value={l.strike} onChange={(e) => editLeg(i, { strike: +e.target.value })}>
+                  {chain.filter((r) => r[l.type]).map((r) => <option key={r.strike} value={r.strike}>{r.strike} · ₹{r[l.type]!.ltp} · Δ {r[l.type]!.delta != null ? Math.abs(r[l.type]!.delta!).toFixed(2) : '–'}</option>)}
+                </select></td>
+                <td><input type="number" min={1} value={l.lots} onChange={(e) => editLeg(i, { lots: Math.max(1, +e.target.value) })} /></td>
+                <td>{l.lots * (setup.lot || 1)}</td>
+                <td><input type="number" min={1} max={50} value={l.delta} title="Used by ‘Re-pick by delta’" onChange={(e) => setLegs(legs.map((x, j) => (j === i ? { ...x, delta: +e.target.value } : x)))} /></td>
+              </tr>
+            ))}</tbody>
+          </table>
+          <div className="kpis">
+            <div><label>Margin needed</label><b>₹{inr(setup.margin, 0)}</b></div>
+            <div><label>Net credit</label><b className={setup.credit >= 0 ? 'pos' : 'neg'}>₹{inr(setup.credit, 0)} ({((100 * setup.credit) / setup.margin).toFixed(2)}%)</b></div>
+            <div><label>Breakevens (expiry)</label><b>{payoff?.breakevens.map((b) => inr(b, 0)).join(' · ') || '—'}</b></div>
+            <div><label>Theta per day</label><b className="pos">₹{inr(setup.net.theta, 0)}</b></div>
+          </div>
+          {payoff && <div className="eq"><EChart option={payoffOption(payoff, setup.spot, [], setup.step, false)} /></div>}
+        </>}
+      </section>
+
+      {/* ---------- 3 */}
+      <section className="bcard">
+        <h4><span className="stepn">3</span> Exit rules</h4>
+        <div className="sentence">
+          <span className="pos"><b>Close</b> when profit ≥</span>
+          <input type="number" min={0} step={0.5} value={tp.value} onChange={(e) => setTp({ ...tp, on: +e.target.value > 0, value: +e.target.value })} />
+          <select value={tp.mode} onChange={(e) => setTp({ ...tp, mode: e.target.value as any })}><option value="pct_margin">% of margin</option><option value="amount">₹</option><option value="pct_credit">% of credit</option></select>
+          {amt(tp) != null && <span className="muted">(₹{inr(amt(tp)!, 0)})</span>}
+          <span className="neg">· or loss ≥</span>
+          <input type="number" min={0} step={0.5} value={sl.value} onChange={(e) => setSl({ ...sl, on: +e.target.value > 0, value: +e.target.value })} />
+          <select value={sl.mode} onChange={(e) => setSl({ ...sl, mode: e.target.value as any })}><option value="pct_margin">% of margin</option><option value="amount">₹</option><option value="pct_credit">% of credit</option></select>
+          {amt(sl) != null && <span className="muted">(₹{inr(amt(sl)!, 0)})</span>}
+        </div>
+        <div className="sentence">
+          <span>· otherwise close at</span>
+          <input type="time" value={exitTime} onChange={(e) => setExitTime(e.target.value)} />
+          <span>on day</span>
+          <input type="number" min={1} value={holdDays} onChange={(e) => setHoldDays(Math.max(1, +e.target.value))} />
+          <span className="muted">(1 = same day)</span>
+        </div>
+        <button className="btn green big" disabled={!setup || !!busy} onClick={run}>{busy === 'Backtesting…' ? 'Backtesting…' : '▶ Backtest this trade'}</button>
+      </section>
+
+      {/* ---------- result */}
+      {res && (
         <section className="bcard">
-          <h4>1 · Date and expiry</h4>
-          <div className="lgrid">
-            <label>Index<select value={index} onChange={(e) => setIndex(e.target.value)}><option>NIFTY</option><option>BANKNIFTY</option></select></label>
-            <label>Date
-              <div className="hrow">
-                <button className="btn small" onClick={() => nextDay(-1)}>◀</button>
-                <input type="date" value={day} onChange={(e) => setDay(e.target.value)} />
-                <button className="btn small" onClick={() => nextDay(1)}>▶</button>
-              </div>
-            </label>
-            <label>Entry time<input type="time" value={time} onChange={(e) => setTime(e.target.value)} /></label>
-            <label>Expiry at least … days away<input type="number" min={1} value={minDte} onChange={(e) => setMinDte(Math.max(1, +e.target.value))} /></label>
-            <label>Expiry
-              <select value={expiry} onChange={(e) => setExpiry(e.target.value)}>
-                {!exps.length && <option value="">—</option>}
-                {exps.map((e) => <option key={e.expiry} value={e.expiry}>{fmtExp(e.expiry)} · {e.dte} days{e.monthly ? ' · monthly' : ''}</option>)}
-              </select>
-            </label>
+          <h4>Result — {fmtDay(day)}</h4>
+          <div className="kpis">
+            <div><label>P&L</label><b className={res.pnl >= 0 ? 'pos' : 'neg'}>₹{inr(res.pnl, 0)}</b></div>
+            <div><label>Return on margin</label><b className={res.pnl >= 0 ? 'pos' : 'neg'}>{((100 * res.pnl) / res.margin).toFixed(2)}%</b></div>
+            <div><label>Closed</label><b>{res.exitDate === day ? '' : res.exitDate + ' '}{res.exitTime} · {res.exitReason}</b></div>
+            <div><label>Best / worst during the trade</label><b><span className="pos">{inr(res.maxMtm, 0)}</span> / <span className="neg">{inr(res.minMtm, 0)}</span></b></div>
           </div>
-          {day && !days.includes(day) && days.length > 0 && <p className="neg small">{day} is not a trading day.</p>}
+          <div className="eq"><EChart option={{
+            animation: false, grid: { left: 60, right: 16, top: 16, bottom: 30 }, tooltip: { trigger: 'axis' },
+            xAxis: { type: 'category', data: res.minutes.map((m: any) => m[0]) }, yAxis: { type: 'value', scale: true },
+            series: [
+              { name: 'P&L', type: 'line', showSymbol: false, data: res.minutes.map((m: any) => m[1]), lineStyle: { width: 2, color: '#2563eb' }, areaStyle: { opacity: 0.06, color: '#2563eb' } },
+              ...(res.tp ? [{ name: 'Target', type: 'line', showSymbol: false, data: res.minutes.map(() => res.tp), lineStyle: { type: 'dashed', color: '#16a34a' } }] : []),
+              ...(res.sl ? [{ name: 'Stop', type: 'line', showSymbol: false, data: res.minutes.map(() => -res.sl), lineStyle: { type: 'dashed', color: '#dc2626' } }] : []),
+            ],
+          }} /></div>
+          <table className="tbl">
+            <thead><tr><th>Leg</th><th>Qty</th><th>Entry</th><th>Exit</th><th>P&L</th></tr></thead>
+            <tbody>{res.legs.map((l: any, i: number) => (
+              <tr key={i}><td><span className={`tag ${l.side === 'SELL' ? 's' : 'b'}`}>{l.side}</span> {l.strike} {l.opt}</td><td>{l.qty}</td><td>{l.entry}</td><td>{l.exit}</td>
+                <td className={l.pnl >= 0 ? 'pos' : 'neg'}>{inr(l.pnl, 0)}</td></tr>
+            ))}</tbody>
+          </table>
+          <div className="hrow"><span className="muted small">{index} {inr(res.entrySpot, 2)} → {inr(res.exitSpot, 2)} · checked every minute; all legs closed together.</span>
+            <button className="btn small" onClick={() => step(1)}>Next trading day ▶</button></div>
         </section>
-
-        <section className="bcard">
-          <div className="hrow"><h4>2 · Legs {setup ? `at ${setup.entryTime} · ${index} ${inr(setup.spot, 2)}` : ''}</h4>
-            <button className="btn small" disabled={!expiry || !!busy} onClick={() => loadLegs()}>↺ Re-pick by delta</button></div>
-          {busy && <p className="muted">{busy}</p>}
-          {err && <p className="neg">{err}</p>}
-          {setup && <>
-            <table className="tbl legs">
-              <thead><tr><th>Position</th><th>Type</th><th>Strike</th><th>Lots</th><th>Price</th><th>Delta</th><th>Pick by Δ</th></tr></thead>
-              <tbody>{legs.map((l, i) => {
-                const c = byStrike.get(l.strike)?.[l.type]
-                return (
-                  <tr key={i}>
-                    <td><div className="seg">{(['BUY', 'SELL'] as const).map((x) => <button key={x} className={l.side === x ? (x === 'BUY' ? 'onb' : 'ons') : ''} onClick={() => editLeg(i, { side: x })}>{x}</button>)}</div></td>
-                    <td><select value={l.type} onChange={(e) => editLeg(i, { type: e.target.value as any })}><option value="PE">PE</option><option value="CE">CE</option></select></td>
-                    <td><select value={l.strike} onChange={(e) => editLeg(i, { strike: +e.target.value })}>
-                      {chain.filter((r) => r[l.type]).map((r) => <option key={r.strike} value={r.strike}>{r.strike} · ₹{r[l.type]!.ltp} · Δ{r[l.type]!.delta != null ? Math.abs(r[l.type]!.delta!).toFixed(2) : '–'}</option>)}
-                    </select></td>
-                    <td><input type="number" min={1} value={l.lots} onChange={(e) => editLeg(i, { lots: Math.max(1, +e.target.value) })} /></td>
-                    <td>{c ? `₹${c.ltp}` : '–'}</td>
-                    <td>{c?.delta != null ? Math.abs(c.delta).toFixed(2) : '–'}</td>
-                    <td><input type="number" min={1} max={50} value={l.delta} title="Target delta used by Re-pick" onChange={(e) => setLegs(legs.map((x, j) => (j === i ? { ...x, delta: +e.target.value } : x)))} /></td>
-                  </tr>
-                )
-              })}</tbody>
-            </table>
-            <div className="hrow">
-              <button className="btn small" onClick={() => { const last = legs[legs.length - 1]; const n = [...legs, { ...last, lots: 1 }]; setLegs(n); loadLegs(n) }}>+ Add leg</button>
-              <button className="btn small" onClick={() => { const n = legs.slice(0, -1); setLegs(n); loadLegs(n) }} disabled={legs.length < 2}>− Remove last leg</button>
-            </div>
-            <div className="kpis small">
-              <div><label>Margin needed</label><b>₹{inr(setup.margin, 0)}</b></div>
-              <div><label>Net credit (profit at expiry if inside)</label><b className={setup.credit >= 0 ? 'pos' : 'neg'}>₹{inr(setup.credit, 0)} ({((100 * setup.credit) / setup.margin).toFixed(2)}%)</b></div>
-              <div><label>Breakevens at expiry</label><b>{payoff?.breakevens.map((b) => inr(b, 0)).join(' · ') || '—'}</b></div>
-              <div><label>Net Δ / Θ per day / Vega</label><b>{inr(setup.net.delta, 1)} / <span className="pos">{inr(setup.net.theta, 0)}</span> / {inr(setup.net.vega, 0)}</b></div>
-            </div>
-            {payoff && <div className="eq"><EChart option={payoffOption(payoff, setup.spot, [], setup.step, false)} /></div>}
-            <p className="muted small">Prices = last trade at or before {setup.entryTime} on {day}. Δ from Black-76 with each strike's own IV. Change any strike or lots; margin and Greeks update.</p>
-          </>}
-        </section>
-      </div>
-
-      <div className="btright">
-        <section className="bcard sticky">
-          <h4>3 · Exit rules and backtest</h4>
-          <div className="sentence">
-            <span className="pos"><b>Close</b> when profit ≥</span>
-            <input type="number" min={0} step={0.5} value={tp.value} onChange={(e) => setTp({ ...tp, on: +e.target.value > 0, value: +e.target.value })} />
-            <select value={tp.mode} onChange={(e) => setTp({ ...tp, mode: e.target.value as any })}><option value="pct_margin">% of margin</option><option value="amount">₹</option><option value="pct_credit">% of credit</option></select>
-            {amt(tp) != null && <span className="muted">= ₹{inr(amt(tp)!, 0)}</span>}
-          </div>
-          <div className="sentence">
-            <span className="neg">or loss ≥</span>
-            <input type="number" min={0} step={0.5} value={sl.value} onChange={(e) => setSl({ ...sl, on: +e.target.value > 0, value: +e.target.value })} />
-            <select value={sl.mode} onChange={(e) => setSl({ ...sl, mode: e.target.value as any })}><option value="pct_margin">% of margin</option><option value="amount">₹</option><option value="pct_credit">% of credit</option></select>
-            {amt(sl) != null && <span className="muted">= ₹{inr(amt(sl)!, 0)}</span>}
-          </div>
-          <div className="sentence">
-            <span>otherwise close at</span>
-            <input type="time" value={exitTime} onChange={(e) => setExitTime(e.target.value)} />
-            <span>on day</span>
-            <input type="number" min={1} value={holdDays} onChange={(e) => setHoldDays(Math.max(1, +e.target.value))} />
-            <span className="muted">(1 = same day)</span>
-          </div>
-          <button className="btn green big" disabled={!setup || !!busy} onClick={run}>{busy === 'Backtesting…' ? 'Backtesting…' : '▶ Backtest this trade'}</button>
-        </section>
-
-        {res && (
-          <section className="bcard">
-            <div className="kpis">
-              <div><label>P&L</label><b className={res.pnl >= 0 ? 'pos' : 'neg'}>₹{inr(res.pnl, 0)}</b></div>
-              <div><label>Return on margin</label><b className={res.pnl >= 0 ? 'pos' : 'neg'}>{((100 * res.pnl) / res.margin).toFixed(2)}%</b></div>
-              <div><label>Exit</label><b>{res.exitDate} {res.exitTime}</b></div>
-              <div><label>Reason</label><b>{res.exitReason}</b></div>
-              <div><label>Best / worst during trade</label><b><span className="pos">{inr(res.maxMtm, 0)}</span> / <span className="neg">{inr(res.minMtm, 0)}</span></b></div>
-              <div><label>{index} entry → exit</label><b>{inr(res.entrySpot, 2)} → {inr(res.exitSpot, 2)}</b></div>
-            </div>
-            <div className="eq"><EChart option={{
-              animation: false, grid: { left: 60, right: 16, top: 16, bottom: 30 }, tooltip: { trigger: 'axis' },
-              xAxis: { type: 'category', data: res.minutes.map((m: any) => m[0]) }, yAxis: { type: 'value', scale: true },
-              series: [
-                { name: 'P&L', type: 'line', showSymbol: false, data: res.minutes.map((m: any) => m[1]), lineStyle: { width: 2, color: '#2563eb' }, areaStyle: { opacity: 0.06, color: '#2563eb' } },
-                ...(res.tp ? [{ name: 'Target', type: 'line', showSymbol: false, data: res.minutes.map(() => res.tp), lineStyle: { type: 'dashed', color: '#16a34a' } }] : []),
-                ...(res.sl ? [{ name: 'Stop', type: 'line', showSymbol: false, data: res.minutes.map(() => -res.sl), lineStyle: { type: 'dashed', color: '#dc2626' } }] : []),
-              ],
-            }} /></div>
-            <table className="tbl">
-              <thead><tr><th>Leg</th><th>Qty</th><th>Entry</th><th>Exit</th><th>P&L</th></tr></thead>
-              <tbody>{res.legs.map((l: any, i: number) => (
-                <tr key={i}><td><span className={`tag ${l.side === 'SELL' ? 's' : 'b'}`}>{l.side}</span> {l.strike} {l.opt}</td><td>{l.qty}</td><td>{l.entry}</td><td>{l.exit}</td>
-                  <td className={l.pnl >= 0 ? 'pos' : 'neg'}>{inr(l.pnl, 0)}</td></tr>
-              ))}</tbody>
-            </table>
-            <div className="hrow"><span className="muted small">Checked every minute on last traded prices; all legs closed together.</span>
-              <button className="btn small" onClick={() => nextDay(1)}>Next trading day ▶</button></div>
-          </section>
-        )}
-      </div>
+      )}
     </div>
   )
 }

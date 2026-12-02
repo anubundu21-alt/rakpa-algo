@@ -27,6 +27,13 @@ class LocalStore:
         p = self.root / key
         return p.read_bytes() if p.exists() else None
 
+    def exists(self, key: str) -> bool:
+        return (self.root / key).exists()
+
+    def size(self, key: str) -> int:
+        p = self.root / key
+        return p.stat().st_size if p.exists() else 0
+
     def put(self, key: str, data: bytes) -> None:
         p = self.root / key
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -89,6 +96,15 @@ class R2Store:
 
     def put(self, key: str, data: bytes) -> None:
         self.s3.put_object(Bucket=self.bucket, Key=key, Body=data)
+
+    def exists(self, key: str) -> bool:
+        return self.size(key) > 0
+
+    def size(self, key: str) -> int:
+        try:
+            return int(self.s3.head_object(Bucket=self.bucket, Key=key)["ContentLength"])
+        except Exception:  # noqa: BLE001
+            return 0
 
 
 _store = None

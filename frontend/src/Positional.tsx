@@ -184,8 +184,7 @@ export default function Positional({ s, setS, header, save, saved, loadSaved, re
   if (mode === 'day') {
     return (
       <div className="bt">
-        <div className="btcols"><div className="btleft">{header}{modeCard}</div><div className="btright" /></div>
-        <BatmanDay />
+        <div className="bdwrap">{header}{modeCard}<BatmanDay /></div>
       </div>
     )
   }

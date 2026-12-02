@@ -175,7 +175,7 @@ def _select(und, e, ed, d0, entry_hm, legs_cfg, lots, cal, fixed=None, upstox=Fa
         if r:  # traded on the entry day, at or before the entry minute
             quotes[(c["strike"], c["type"])] = (r[4], r[0])
     if len(quotes) < 10:
-        raise ValueError(f"option prices missing on {d0} for expiry {e} (data not downloaded yet)")
+        raise ValueError(f"Prices for the {e} expiry on {d0} are not downloaded yet. Pick an expiry marked ✓ (data ready).")
     F = _forward(quotes, spot)
     T = max(D.ist_ts(ed, 15, 30) - ts, 300) / YEAR
 
@@ -398,10 +398,26 @@ def _trade(und, e, ed, d0, entry_hm, legs_cfg, lots, cal, tp, sl, trail, days_be
 
 # ---------------------------------------------------------------- single trade (website: date -> expiry -> legs -> backtest)
 def expiries_for(und: str, day: str, min_dte: int = 30) -> list[dict]:
+    """Expiries >= min_dte days away; ready = that day's option prices for the expiry are stored (R2)."""
+    from concurrent.futures import ThreadPoolExecutor
     d = date.fromisoformat(day)
     monthly = set(monthly_expiries(und))
-    return [{"expiry": e, "dte": (date.fromisoformat(e) - d).days, "monthly": e in monthly}
-            for e in D.all_expiries(und) if (date.fromisoformat(e) - d).days >= min_dte][:10]
+    out = [{"expiry": e, "dte": (date.fromisoformat(e) - d).days, "monthly": e in monthly}
+           for e in D.all_expiries(und) if (date.fromisoformat(e) - d).days >= min_dte][:10]
+    st = D.get_store()
+    if st:
+        with ThreadPoolExecutor(10) as ex:
+            # a day bundle with real trades for a full chain is tens of KB; tiny files = a few contracts only
+            ok = list(ex.map(lambda o: st.size(f"opt/{und}/{o['expiry']}/{day}.bin") > 20000, out))
+        for o, r in zip(out, ok):
+            o["ready"] = r
+    else:
+        d0, d1 = D.ist_ts(d, 9, 15), D.ist_ts(d, 15, 29)
+        for o in out:
+            cons = D.option_contracts(und, o["expiry"])
+            ser = D.series([c["key"] for c in cons], d0, d1) if cons else {}
+            o["ready"] = sum(1 for v in ser.values() if v) >= 20  # at least 20 contracts traded that day
+    return out
 
 
 def setup(und: str, day: str, time_s: str, expiry: str, legs_cfg: list[dict], lots: int = 1, fixed=None) -> dict:
