@@ -184,20 +184,7 @@ def callback(code: str):
 
 
 # ---------------------------------------------------------------- black-76 (r=0)
-from .pricing import _n, _pdf, price, iv  # noqa: E402,F401
-
-
-def greeks(F, K, T, v, cp):
-    if not v or T <= 0:
-        itm = (F > K) if cp == "CE" else (F < K)
-        return {"delta": (1.0 if cp == "CE" else -1.0) if itm else 0.0, "gamma": 0, "theta": 0, "vega": 0}
-    s = v * math.sqrt(T)
-    d1 = (math.log(F / K) + s * s / 2) / s
-    delta = _n(d1) if cp == "CE" else _n(d1) - 1
-    gamma = _pdf(d1) / (F * s)
-    vega = F * _pdf(d1) * math.sqrt(T) / 100
-    theta = price(F, K, max(T - 1 / 365, 0), v, cp) - price(F, K, T, v, cp)
-    return {"delta": delta, "gamma": gamma, "theta": theta, "vega": vega}
+from .pricing import _n, _pdf, greeks, price, iv  # noqa: E402,F401
 
 
 # ---------------------------------------------------------------- helpers
@@ -432,6 +419,20 @@ def backtest(req: BacktestReq, background: BackgroundTasks):
     background.add_task(_flush_writeback)
     try:
         return BT.run(req.strategy, req.start, req.end)
+    except (ValueError, KeyError) as e:
+        return JSONResponse({"error": "strategy", "detail": f"Strategy problem: {e}"}, status_code=400)
+
+
+@app.post("/api/positional")
+def positional(req: BacktestReq, background: BackgroundTasks):
+    from datetime import date as _date
+    from . import positional as P
+    a, b = _date.fromisoformat(req.start), _date.fromisoformat(req.end)
+    if b < a or (b - a).days > 62:
+        return JSONResponse({"error": "range", "detail": "Run at most ~2 months per request (the page splits longer ranges)"}, status_code=400)
+    background.add_task(_flush_writeback)
+    try:
+        return P.run(req.strategy, req.start, req.end)
     except (ValueError, KeyError) as e:
         return JSONResponse({"error": "strategy", "detail": f"Strategy problem: {e}"}, status_code=400)
 

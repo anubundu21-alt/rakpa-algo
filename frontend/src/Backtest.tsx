@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useMemo, useState } from 'react'
 import { EChart } from './charts'
 import { inr } from './lib'
+import Positional, { BATMAN, type PosStrategy } from './Positional'
 
 // ---------------------------------------------------------------- strategy model
 type Operand = { type: string; field?: string; period?: number; mult?: number; level?: string; value?: number }
@@ -12,7 +13,7 @@ type LegCfg = {
   expiry: string; strike: { mode: string; value: number }; sl: number; tp: number
 }
 export type Strategy = {
-  name: string; index: string; type: 'indicator' | 'time'; interval: string; chart: string
+  name: string; index: string; type: 'indicator' | 'time' | 'positional'; interval: string; chart: string
   startTime: string; squareOff: string; noTradeAfter: string; days: string[]; transaction: string
   join: 'AND' | 'OR'; entry: Pair[]; useExit: boolean; exit: Pair[]; legs: LegCfg[]
   maxTrades: number; dayProfit: number; dayLoss: number; reenter?: boolean
@@ -58,7 +59,8 @@ const TURTLE: Strategy = {
   trendStop: { on: true, atrPeriod: 20, atrMult: 2, trailDays: 10, carry: true },
   sizing: SZ_FIXED, // 1 lot by default; switch to '% risk of capital' to size by capital
 }
-const TEMPLATES: [string, Strategy][] = [['Supertrend + Pivot (intraday options)', DEFAULT], ['Turtle Breakout – 20-day high, long only', TURTLE]]
+const TEMPLATES: [string, Strategy][] = [['Supertrend + Pivot (intraday options)', DEFAULT], ['Turtle Breakout – 20-day high, long only', TURTLE],
+  ['Batman – no adjustment (monthly, positional)', BATMAN as unknown as Strategy]]
 const INDICATORS: Record<string, string> = { candle: 'Candle', number: 'Number', supertrend: 'SuperTrend', ema: 'EMA', sma: 'SMA', rsi: 'RSI', pivot: 'Pivot Point', dhigh: 'N-day high (daily)', dlow: 'N-day low (daily)' }
 const PIV_LEVELS = ['PP', 'R1', 'R2', 'R3', 'S1', 'S2', 'S3', 'PDH', 'PDL', 'PDC']
 const OPS: Record<string, string> = { above: 'Higher than', below: 'Less than', crosses_above: 'Crosses Above', crosses_below: 'Crosses Below' }
@@ -239,7 +241,10 @@ function toCSV(trades: any[]) {
 // ---------------------------------------------------------------- page
 export default function Backtest() {
   const [s, setS] = useState<Strategy>(() => {
-    try { const d = localStorage.getItem('algosim.bt.draft'); return d ? { ...clone(DEFAULT), ...JSON.parse(d) } : clone(DEFAULT) } catch { return clone(DEFAULT) }
+    try {
+      const d = localStorage.getItem('algosim.bt.draft'); const j = d ? JSON.parse(d) : null
+      return j ? (j.type === 'positional' ? j : { ...clone(DEFAULT), ...j }) : clone(DEFAULT)
+    } catch { return clone(DEFAULT) }
   })
   const [saved, setSaved] = useState<Strategy[]>([])
   const [from, setFrom] = useState('2026-11-01')
@@ -302,10 +307,8 @@ export default function Backtest() {
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `${s.name.replace(/\W+/g, '_')}_${from}_${to}.csv`; a.click()
   }
 
-  return (
-    <div className="bt">
-      <div className="btcols">
-        <div className="btleft">
+  const header = (
+    <>
           <section className="bcard">
             <div className="hrow">
               <h4>{s.name || 'New strategy'}</h4>
@@ -317,9 +320,23 @@ export default function Backtest() {
           </section>
           <section className="bcard">
             <h4>Strategy type</h4>
-            <label className="chk"><input type="radio" checked={s.type === 'time'} onChange={() => up({ type: 'time', maxTrades: 1 })} /> Option trading – time based</label>
-            <label className="chk"><input type="radio" checked={s.type === 'indicator'} onChange={() => up({ type: 'indicator' })} /> Option trading – indicator based</label>
+            <label className="chk"><input type="radio" checked={s.type === 'time'} onChange={() => (s.type === 'positional' ? newStrategy({ ...BLANK, type: 'time', maxTrades: 1 }) : up({ type: 'time', maxTrades: 1 }))} /> Option trading – time based (intraday)</label>
+            <label className="chk"><input type="radio" checked={s.type === 'indicator'} onChange={() => (s.type === 'positional' ? newStrategy(BLANK) : up({ type: 'indicator' }))} /> Option trading – indicator based (intraday)</label>
+            <label className="chk"><input type="radio" checked={s.type === 'positional'} onChange={() => newStrategy(BATMAN as unknown as Strategy)} /> Option positional – multi-day, strikes by delta (e.g. Batman)</label>
           </section>
+    </>
+  )
+  const loadSaved = (x: any) => { setS(x.type === 'positional' ? clone(x) : { ...clone(BLANK), ...clone(x) }); setRes(null) }
+  if (s.type === 'positional') {
+    return <Positional s={s as unknown as PosStrategy} setS={(x) => setS(x as unknown as Strategy)} header={header} save={save}
+      saved={saved} loadSaved={loadSaved} removeSaved={(x) => persist(saved.filter((y) => y.name !== x.name))} />
+  }
+
+  return (
+    <div className="bt">
+      <div className="btcols">
+        <div className="btleft">
+          {header}
           <section className="bcard">
             <h4>Instrument</h4>
             <div className="lgrid">
@@ -466,7 +483,7 @@ export default function Backtest() {
             {saved.length > 0 && (
               <div className="savedlist">
                 {saved.map((x) => (
-                  <div key={x.name}><a onClick={() => { setS({ ...clone(BLANK), ...clone(x) }); setRes(null) }}>{x.name}</a>
+                  <div key={x.name}><a onClick={() => loadSaved(x)}>{x.name}</a>
                     <button className="ghost" onClick={() => persist(saved.filter((y) => y.name !== x.name))}>✕</button></div>
                 ))}
               </div>

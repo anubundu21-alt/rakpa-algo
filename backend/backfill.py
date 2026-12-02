@@ -16,6 +16,7 @@ from . import data as D
 UNDERLYINGS = ["NIFTY", "BANKNIFTY"]
 MARGIN = 30  # strikes stored beyond the range the index traded in (covers the visible option chain)
 START = date(2024, 10, 1)
+MONTHLY_DAYS = 46  # monthly expiries are stored from this many days before expiry (positional strategies)
 status: dict = {"state": "idle", "done": 0, "total": 0, "phase": "", "current": "", "started": None, "error": None}
 _thread: threading.Thread | None = None
 
@@ -144,6 +145,8 @@ def _plan():
             # (monthly-only BANKNIFTY gaps can be 35+ days), and at least the last 27 days before expiry
             prev = max((x for x in allx if x < e), default=None)
             first = min(date.fromisoformat(prev) + timedelta(days=1) if prev else ed, ed - timedelta(days=27))
+            if not any(x[:7] == e[:7] and x > e for x in allx):  # monthly expiry: positional strategies
+                first = min(first, ed - timedelta(days=MONTHLY_DAYS))  # enter 30-45 days before expiry
             first = max(first, START)
             lo_d, hi_d = first.isoformat(), min(ed, today).isoformat()
             vals = [v for k, v in hl.items() if lo_d <= k <= hi_d]

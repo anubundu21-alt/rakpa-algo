@@ -31,3 +31,16 @@ def iv(p, F, K, T, cp):
         else:
             lo = m
     return (lo + hi) / 2
+
+
+def greeks(F, K, T, v, cp):
+    if not v or T <= 0:
+        itm = (F > K) if cp == "CE" else (F < K)
+        return {"delta": (1.0 if cp == "CE" else -1.0) if itm else 0.0, "gamma": 0, "theta": 0, "vega": 0}
+    s = v * math.sqrt(T)
+    d1 = (math.log(F / K) + s * s / 2) / s
+    delta = _n(d1) if cp == "CE" else _n(d1) - 1
+    gamma = _pdf(d1) / (F * s)
+    vega = F * _pdf(d1) * math.sqrt(T) / 100
+    theta = price(F, K, max(T - 1 / 365, 0), v, cp) - price(F, K, T, v, cp)
+    return {"delta": delta, "gamma": gamma, "theta": theta, "vega": vega}

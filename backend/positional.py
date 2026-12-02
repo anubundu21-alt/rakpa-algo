@@ -1,0 +1,299 @@
+"""Positional (multi-day) option strategies with delta-based strikes, e.g. the "No-Adjustment Batman".
+
+Rules (all explicit so a trade can be checked by hand):
+  * Entry: the first trading day whose days-to-expiry (calendar days to the chosen monthly expiry) is
+    inside [dteMin, dteMax], at the entry time. One trade per expiry cycle.
+  * Strikes: for every leg the OTM strike whose |delta| is closest to the leg's target delta.
+    Delta = Black-76 with the synthetic forward (put-call parity near ATM) and each strike's own IV
+    from its last traded price at the entry minute (r = 0). Only strikes that traded on the entry day.
+    A SELL leg is always further OTM than the BUY leg of the same wing (moved one strike out if needed).
+  * Optional calibration: keeps the BUY strikes and moves both SELL strikes together (same number of
+    strikes) until the centre profit at expiry (= net credit) / margin is inside the target band.
+  * Fills: the option's 1-min close at the entry minute.
+  * Management (no adjustments): every minute until exit, MTM = sum(sign x qty x (last price - entry)).
+    TP / SL / trailing SL in % of entry margin, Rs, or % of the centre profit (net credit).
+    Exit at the minute's last prices. Otherwise exit N days before expiry (or on expiry day) at the exit time.
+  * Margin: SPAN + exposure model calibrated to Upstox (same as the simulator), at entry.
+"""
+from __future__ import annotations
+
+import bisect
+import math
+from datetime import date, datetime, timedelta
+
+from . import data as D
+from .backtest import entry_margin
+from .pricing import greeks, iv as _iv, price as _price
+
+YEAR = 365 * 86400
+
+
+def _fmt(ts: int) -> str:
+    return datetime.fromtimestamp(ts, D.IST).strftime("%Y-%m-%d %H:%M")
+
+
+def monthly_expiries(und: str) -> list[str]:
+    allx = D.all_expiries(und)
+    return [e for e in allx if not any(x[:7] == e[:7] and x > e for x in allx)]
+
+
+def _index_minutes(und: str, d: date) -> list[tuple]:
+    key = D.INDICES[und]["key"]
+    D.ensure([(key, False, None)], d)
+    return D.series([key], D.ist_ts(d, 9, 15), D.ist_ts(d, 15, 29))[key]
+
+
+def _last(rows: list[tuple], ts: int):
+    i = bisect.bisect_right(rows, (ts, math.inf)) - 1
+    return rows[i] if i >= 0 else None
+
+
+def _forward(quotes: dict, spot: float) -> float:
+    """quotes: {(strike, type): (price, trade_ts)} -> synthetic forward (median of up to 3 parities)."""
+    strikes = sorted({k for k, _ in quotes})
+    near = sorted(strikes, key=lambda k: abs(k - spot))[:12]
+    fw = []
+    for k in near:
+        ce, pe = quotes.get((k, "CE")), quotes.get((k, "PE"))
+        if ce and pe and abs(ce[1] - pe[1]) <= 600:
+            fw.append(k + ce[0] - pe[0])
+        if len(fw) == 3:
+            break
+    return sorted(fw)[len(fw) // 2] if fw else spot
+
+
+def run(s: dict, start: str, end: str) -> dict:
+    und = s.get("index", "NIFTY")
+    ent = s.get("entry") or {}
+    dmin, dmax = int(ent.get("dteMin", 30)), int(ent.get("dteMax", 40))
+    eh, em = (int(x) for x in ent.get("time", "09:30").split(":"))
+    legs_cfg = s.get("legs") or []
+    lots = max(1, int(s.get("lots", 1) or 1))
+    cal = s.get("calibrate") or {}
+    ex = s.get("exit") or {}
+    tp, sl, trail = ex.get("tp") or {}, ex.get("sl") or {}, ex.get("trail") or {}
+    days_before = int(ex.get("daysBefore", 0) or 0)
+    xh, xm = (int(x) for x in ex.get("time", "15:15").split(":"))
+    tdays = D.trading_days(und)
+    trades, warnings, days_out = [], [], []
+
+    for e in monthly_expiries(und):
+        ed = date.fromisoformat(e)
+        # first trading day of this cycle inside the DTE window, and inside [start, end]
+        cands = [x for x in tdays if dmin <= (ed - date.fromisoformat(x)).days <= dmax]
+        if not cands:
+            continue
+        x0 = cands[0]
+        if not (start <= x0 <= end) or not D.day_closed(date.fromisoformat(x0)):
+            continue
+        d0 = date.fromisoformat(x0)
+        try:
+            t = _trade(und, e, ed, d0, (eh, em), legs_cfg, lots, cal, tp, sl, trail, days_before, (xh, xm), tdays, warnings)
+        except Exception as err:  # noqa: BLE001
+            warnings.append(f"{x0} ({e}): skipped ({err})")
+            days_out.append({"date": x0, "pnl": 0, "trades": 0, "skipped": 1, "signals": 1})
+            continue
+        if t:
+            trades.append(t)
+            days_out.append({"date": t["exitDate"], "pnl": t["pnl"], "trades": 1, "signals": 1, "skipped": 0})
+    return {"trades": trades, "days": sorted(days_out, key=lambda r: r["date"]), "warnings": warnings[:200]}
+
+
+def _trade(und, e, ed, d0, entry_hm, legs_cfg, lots, cal, tp, sl, trail, days_before, exit_hm, tdays, warnings):
+    ts = D.ist_ts(d0, *entry_hm)
+    day0 = D.ist_ts(d0, 9, 15)
+    idx = _index_minutes(und, d0)
+    sp_row = _last(idx, ts)
+    if not sp_row:
+        raise ValueError("no index data at entry")
+    spot = sp_row[4]
+    cons = D.option_contracts(und, e)
+    if not cons:
+        raise ValueError("no contracts")
+    expired = D.is_expired(und, e)
+    strikes = sorted({c["strike"] for c in cons})
+    step = min((b - a for a, b in zip(strikes, strikes[1:]) if b > a), default=50)
+    band = [c for c in cons if abs(c["strike"] - spot) <= 0.15 * spot]
+    D.ensure([(c["key"], expired, ed) for c in band], d0, best_effort=True)
+    ser = D.series([c["key"] for c in band], day0, ts)
+    quotes, key_of, lot = {}, {}, cons[0]["lot"]
+    for c in band:
+        key_of[(c["strike"], c["type"])] = c["key"]
+        r = _last(ser.get(c["key"], []), ts)
+        if r:  # traded on the entry day, at or before the entry minute
+            quotes[(c["strike"], c["type"])] = (r[4], r[0])
+    if len(quotes) < 10:
+        raise ValueError(f"option prices missing on {d0} for expiry {e} (data not downloaded yet)")
+    F = _forward(quotes, spot)
+    T = max(D.ist_ts(ed, 15, 30) - ts, 300) / YEAR
+
+    def delta_of(k, typ):
+        q = quotes.get((k, typ))
+        if not q:
+            return None
+        v = _iv(q[0], F, k, T, typ)
+        return None if v is None else greeks(F, k, T, v, typ)["delta"]
+
+    def pick(typ, target):
+        otm = [k for k in strikes if (k > F if typ == "CE" else k < F) and (k, typ) in quotes]
+        best = None
+        for k in otm:
+            dl = delta_of(k, typ)
+            if dl is None:
+                continue
+            err = abs(abs(dl) - target)
+            if best is None or err < best[1]:
+                best = (k, err, dl)
+        return best
+
+    chosen = []
+    for lc in legs_cfg:
+        typ, side = lc.get("type", "PE"), lc.get("side", "SELL")
+        b = pick(typ, float(lc.get("delta", 16)) / 100)
+        if not b:
+            raise ValueError(f"no {typ} strike near {lc.get('delta')} delta")
+        chosen.append({"type": typ, "side": side, "ratio": int(lc.get("lots", 1) or 1), "strike": b[0], "tdelta": lc.get("delta")})
+    # a SELL leg must be further OTM than the BUY leg of the same type
+    for typ in ("PE", "CE"):
+        buys = [c["strike"] for c in chosen if c["type"] == typ and c["side"] == "BUY"]
+        for c in chosen:
+            if c["type"] == typ and c["side"] == "SELL" and buys:
+                b = buys[0]
+                if (typ == "PE" and c["strike"] >= b) or (typ == "CE" and c["strike"] <= b):
+                    c["strike"] = b - step if typ == "PE" else b + step
+
+    def build(ch):
+        out = []
+        for c in ch:
+            q = quotes.get((c["strike"], c["type"]))
+            if not q:
+                return None
+            out.append({"opt": c["type"], "strike": c["strike"], "expiry": e, "side": c["side"], "key": key_of[(c["strike"], c["type"])],
+                        "qty": c["ratio"] * lots * lot, "entry": q[0], "tdelta": c["tdelta"]})
+        return out
+
+    def credit_of(ls):
+        return sum((1 if l["side"] == "SELL" else -1) * l["qty"] * l["entry"] for l in ls)
+
+    legs = build(chosen)
+    if not legs:
+        raise ValueError("chosen strike has no price")
+    calib_note = ""
+    if cal.get("on"):
+        lo_pct, hi_pct = float(cal.get("minPct", 3.5)), float(cal.get("maxPct", 4.0))
+        best = None
+        for n in range(1, 21):  # SELL strikes n strikes beyond their BUY strike, both wings
+            ch2 = []
+            for c in chosen:
+                c2 = dict(c)
+                if c["side"] == "SELL":
+                    bk = next((x["strike"] for x in chosen if x["type"] == c["type"] and x["side"] == "BUY"), None)
+                    if bk is not None:
+                        c2["strike"] = bk - n * step if c["type"] == "PE" else bk + n * step
+                ch2.append(c2)
+            ls = build(ch2)
+            if not ls:
+                continue
+            m = entry_margin(ls, spot, ts)["margin"]
+            pct = 100 * credit_of(ls) / m if m else 0
+            score = 0 if lo_pct <= pct <= hi_pct else min(abs(pct - lo_pct), abs(pct - hi_pct))
+            score += abs(pct - (lo_pct + hi_pct) / 2) / 1000
+            if best is None or score < best[0]:
+                best = (score, ls, pct, n)
+        if best:
+            legs = best[1]
+            calib_note = f"calibrated: SELL {best[3]} strike(s) beyond BUY, centre profit {best[2]:.2f}% of margin"
+    mg = entry_margin(legs, spot, ts)
+    margin = mg["margin"]
+    credit = credit_of(legs)
+
+    # entry profile (per leg IV + Greeks, net Greeks in Rs)
+    net = {"delta": 0.0, "gamma": 0.0, "theta": 0.0, "vega": 0.0}
+    for l in legs:
+        v = _iv(l["entry"], F, l["strike"], T, l["opt"]) or 0.0
+        g = greeks(F, l["strike"], T, v, l["opt"])
+        sign = 1 if l["side"] == "BUY" else -1
+        l.update({"iv": v, "delta": g["delta"]})
+        for k in net:
+            net[k] += sign * l["qty"] * g[k]
+
+    def limit(cfg, default_pct):
+        mode, val = cfg.get("mode", "pct_margin"), float(cfg.get("value", default_pct) or 0)
+        if not cfg.get("on", True) or val <= 0:
+            return None
+        return val / 100 * margin if mode == "pct_margin" else val / 100 * credit if mode == "pct_credit" else val
+    tp_amt, sl_amt = limit(tp, 4), limit(sl, 4)
+    tr_on = bool(trail.get("on"))
+    tr_act = limit({**trail, "value": trail.get("activate", 2)}, 2) if tr_on else None
+    tr_gap = limit({**trail, "value": trail.get("gap", 1)}, 1) if tr_on else None
+
+    # last day: N trading days before expiry (or expiry day)
+    life = [x for x in tdays if d0.isoformat() <= x <= e]
+    if not life:
+        raise ValueError("no trading days to expiry")
+    last_day = life[max(0, len(life) - 1 - days_before)]
+    peak, low, exit_info, path = 0.0, 0.0, None, []
+    rows_by_key = {}
+    for x in life:
+        if x > last_day:
+            break
+        dx = date.fromisoformat(x)
+        if not D.day_closed(dx):
+            warnings.append(f"{e}: position still open (data ends {x})")
+            break
+        D.ensure([(l["key"], expired, ed) for l in legs], dx, best_effort=True)
+        a, b = D.ist_ts(dx, 9, 15), D.ist_ts(dx, 15, 29)
+        ser = D.series([l["key"] for l in legs], a - 6 * 86400, b)
+        for l in legs:
+            rows_by_key[l["key"]] = ser.get(l["key"], [])
+        t_end = D.ist_ts(dx, *exit_hm) if x == last_day else b
+        t = ts + 60 if x == d0.isoformat() else a
+        day_close = None
+        while t <= t_end:
+            prices = []
+            for l in legs:
+                r = _last(rows_by_key[l["key"]], t)
+                prices.append(r[4] if r else l["entry"])
+            mtm = sum((1 if l["side"] == "BUY" else -1) * l["qty"] * (p - l["entry"]) for l, p in zip(legs, prices))
+            peak, low = max(peak, mtm), min(low, mtm)
+            day_close = (t, mtm, prices)
+            reason = None
+            if tp_amt is not None and mtm >= tp_amt:
+                reason = f"target {tp.get('value')}{'%' if tp.get('mode', 'pct_margin') != 'amount' else ' Rs'}"
+            elif sl_amt is not None and mtm <= -sl_amt:
+                reason = f"stop-loss {sl.get('value')}{'%' if sl.get('mode', 'pct_margin') != 'amount' else ' Rs'}"
+            elif tr_on and tr_act is not None and peak >= tr_act and mtm <= peak - tr_gap:
+                reason = f"trailing SL (peak {peak:,.0f})"
+            if reason:
+                exit_info = (t, prices, reason, mtm)
+                break
+            t += 60
+        if day_close:
+            path.append([x, round(day_close[1], 2)])
+        if exit_info:
+            break
+    if not exit_info:
+        if not day_close:
+            raise ValueError("no prices after entry")
+        t_last, mtm, prices = day_close
+        exit_info = (t_last, prices, "expiry day exit" if last_day == e else f"time exit ({days_before} day(s) before expiry)", mtm)
+    t_x, prices, reason, mtm = exit_info
+    xs = _last(_index_minutes(und, datetime.fromtimestamp(t_x, D.IST).date()), t_x)
+    for l, p in zip(legs, prices):
+        l["exit"] = p
+        l["pnl"] = round((1 if l["side"] == "BUY" else -1) * l["qty"] * (p - l["entry"]), 2)
+    pnl = round(sum(l["pnl"] for l in legs), 2)
+    out_legs = [{k: l[k] for k in ("opt", "strike", "expiry", "side", "qty", "entry", "exit", "pnl", "iv", "delta", "tdelta")} for l in legs]
+    return {
+        "date": d0.isoformat(), "exitDate": _fmt(t_x)[:10], "side": "positional",
+        "entryTime": _fmt(ts + 60)[11:], "exitTime": _fmt(t_x + 60)[11:], "entrySpot": round(spot, 2),
+        "exitSpot": round(xs[4], 2) if xs else None, "expiry": e, "dte": (ed - d0).days,
+        "daysHeld": len([x for x in life if x <= _fmt(t_x)[:10]]),
+        "entryReason": f"{(ed - d0).days} days to expiry" + (f"; {calib_note}" if calib_note else ""),
+        "exitReason": reason, "pnl": pnl, "margin": margin, "credit": round(credit, 2),
+        "creditPct": round(100 * credit / margin, 2) if margin else None,
+        "tp": round(tp_amt, 2) if tp_amt else None, "sl": round(sl_amt, 2) if sl_amt else None,
+        "maxMtm": round(peak, 2), "minMtm": round(low, 2), "path": path,
+        "profile": {"F": F, "T": T, "spot": spot, "lot": lot, "net": {k: round(v, 2) for k, v in net.items()}},
+        "legs": out_legs, "premiumPaid": mg["premiumPaid"], "premiumReceived": mg["premiumReceived"],
+    }

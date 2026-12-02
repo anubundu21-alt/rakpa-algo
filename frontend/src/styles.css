@@ -246,3 +246,10 @@ nav a { cursor: pointer; }
 .confrow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 0; }
 .confrow select { width: auto; }
 .confand { font-size: 11px; font-weight: 700; color: var(--muted, #6b7280); padding-left: 2px; }
+
+.limrow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 0; }
+.limrow input[type=number] { width: 90px; }
+.limrow select { width: auto; }
+.tbl.legs input, .tbl.legs select { width: 100%; }
+.profile .kpis.small b { font-size: 13px; }
+.eq.small { height: 160px; }
