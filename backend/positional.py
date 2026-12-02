@@ -311,8 +311,11 @@ def _trade(und, e, ed, d0, entry_hm, legs_cfg, lots, cal, tp, sl, trail, days_be
         if not day_close:
             raise ValueError("no prices after entry")
         t_last, mtm, prices = day_close
-        exit_info = (t_last, prices, f"square-off {exit_hm[0]:02d}:{exit_hm[1]:02d}" if intraday else
-                     "expiry day exit" if last_day == e else f"time exit ({days_before} day(s) before expiry)", mtm)
+        if not intraday and life[-1] < e:  # expiry is in the future: no later data yet
+            exit_info = (t_last, prices, f"still open – valued at {_fmt(t_last + 60)[:16]} (expiry {e})", mtm)
+        else:
+            exit_info = (t_last, prices, f"square-off {exit_hm[0]:02d}:{exit_hm[1]:02d}" if intraday else
+                         "expiry day exit" if last_day == e else f"time exit ({days_before} day(s) before expiry)", mtm)
     t_x, prices, reason, mtm = exit_info
     xs = _last(_index_minutes(und, datetime.fromtimestamp(t_x, D.IST).date()), t_x)
     for l, p in zip(legs, prices):
