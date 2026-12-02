@@ -61,6 +61,9 @@ def compute(max_age: float = 600) -> dict:
                 m["ready"] += 1
             else:
                 m["missing"].append(x)
+                m.setdefault("why", []).append(f"{x}: " + ("no index" if not ok_idx else "")
+                                               + ("" if ok_opt else f" no options for expiry {nearest}"
+                                                  f" (expiry has {len(opt[und].get(nearest, ()))} day files)"))
         tot = sum(m["trading"] for m in per_month.values())
         rdy = sum(m["ready"] for m in per_month.values())
         out["indices"][und] = {"ready": rdy, "trading": tot, "pct": round(100 * rdy / tot, 1) if tot else 0,
@@ -78,6 +81,9 @@ def markdown(cov: dict) -> str:
             miss = ", ".join(x[8:] for x in m["missing"][:12]) + (" …" if len(m["missing"]) > 12 else "")
             lines.append(f"| {mon} | {m['ready']}/{m['trading']} | {miss or '—'} |")
         lines.append("")
+        why = [w for m in v["months"].values() for w in m.get("why", [])]
+        if why:
+            lines += ["<details><summary>Why days are missing</summary>", "", *[f"- {w}" for w in why], "", "</details>", ""]
     return "\n".join(lines)
 
 
