@@ -48,6 +48,21 @@ def _last(rows: list[tuple], ts: int):
     return rows[i] if i >= 0 else None
 
 
+def _load(items: list[tuple], days: list[date]) -> None:
+    """Make option data for these days available locally. With R2: all day bundles fetched in parallel,
+    R2 only (never waits on Upstox; missing data is reported, the GitHub jobs fill it). Without R2: Upstox."""
+    if not items or not days:
+        return
+    if D.get_store():
+        from concurrent.futures import ThreadPoolExecutor
+        todo = [d for d in days if D.missing(items[:3], d)]
+        with ThreadPoolExecutor(12) as ex:
+            list(ex.map(lambda d: D.fill_from_store(items, d), todo))
+    else:
+        for d in days:
+            D.ensure(items, d, best_effort=True)
+
+
 def _forward(quotes: dict, spot: float) -> float:
     """quotes: {(strike, type): (price, trade_ts)} -> synthetic forward (median of up to 3 parities)."""
     strikes = sorted({k for k, _ in quotes})
@@ -76,11 +91,30 @@ def run(s: dict, start: str, end: str) -> dict:
     xh, xm = (int(x) for x in ex.get("time", "15:15").split(":"))
     tdays = D.trading_days(und)
     trades, warnings, days_out = [], [], []
+    intraday = s.get("hold") == "intraday"
+    if intraday:  # a new trade every trading day, closed the same day
+        months = monthly_expiries(und)
+        for x in tdays:
+            if not (start <= x <= end) or not D.day_closed(date.fromisoformat(x)) or date.fromisoformat(x).weekday() > 4:
+                continue  # weekends = special (Muhurat) sessions are skipped
+            e = next((m for m in months if dmin <= (date.fromisoformat(m) - date.fromisoformat(x)).days <= dmax), None)
+            if not e:
+                continue
+            try:
+                t = _trade(und, e, date.fromisoformat(e), date.fromisoformat(x), (eh, em), legs_cfg, lots, cal, tp, sl, trail,
+                           0, (xh, xm), tdays, warnings, intraday=True)
+            except Exception as err:  # noqa: BLE001
+                warnings.append(f"{x} ({e}): skipped ({err})")
+                days_out.append({"date": x, "pnl": 0, "trades": 0, "skipped": 1, "signals": 1})
+                continue
+            trades.append(t)
+            days_out.append({"date": x, "pnl": t["pnl"], "trades": 1, "signals": 1, "skipped": 0})
+        return {"trades": trades, "days": days_out, "warnings": warnings[:200]}
 
     for e in monthly_expiries(und):
         ed = date.fromisoformat(e)
         # first trading day of this cycle inside the DTE window, and inside [start, end]
-        cands = [x for x in tdays if dmin <= (ed - date.fromisoformat(x)).days <= dmax]
+        cands = [x for x in tdays if dmin <= (ed - date.fromisoformat(x)).days <= dmax and date.fromisoformat(x).weekday() < 5]
         if not cands:
             continue
         x0 = cands[0]
@@ -99,7 +133,7 @@ def run(s: dict, start: str, end: str) -> dict:
     return {"trades": trades, "days": sorted(days_out, key=lambda r: r["date"]), "warnings": warnings[:200]}
 
 
-def _trade(und, e, ed, d0, entry_hm, legs_cfg, lots, cal, tp, sl, trail, days_before, exit_hm, tdays, warnings):
+def _trade(und, e, ed, d0, entry_hm, legs_cfg, lots, cal, tp, sl, trail, days_before, exit_hm, tdays, warnings, intraday=False):
     ts = D.ist_ts(d0, *entry_hm)
     day0 = D.ist_ts(d0, 9, 15)
     idx = _index_minutes(und, d0)
@@ -113,8 +147,8 @@ def _trade(und, e, ed, d0, entry_hm, legs_cfg, lots, cal, tp, sl, trail, days_be
     expired = D.is_expired(und, e)
     strikes = sorted({c["strike"] for c in cons})
     step = min((b - a for a, b in zip(strikes, strikes[1:]) if b > a), default=50)
-    band = [c for c in cons if abs(c["strike"] - spot) <= 0.15 * spot]
-    D.ensure([(c["key"], expired, ed) for c in band], d0, best_effort=True)
+    band = [c for c in cons if abs(c["strike"] - spot) <= 0.12 * spot]
+    _load([(c["key"], expired, ed) for c in band], [d0])
     ser = D.series([c["key"] for c in band], day0, ts)
     quotes, key_of, lot = {}, {}, cons[0]["lot"]
     for c in band:
@@ -228,10 +262,12 @@ def _trade(und, e, ed, d0, entry_hm, legs_cfg, lots, cal, tp, sl, trail, days_be
     tr_gap = limit({**trail, "value": trail.get("gap", 1)}, 1) if tr_on else None
 
     # last day: N trading days before expiry (or expiry day)
-    life = [x for x in tdays if d0.isoformat() <= x <= e]
+    life = [d0.isoformat()] if intraday else [x for x in tdays if d0.isoformat() <= x <= e]
     if not life:
         raise ValueError("no trading days to expiry")
     last_day = life[max(0, len(life) - 1 - days_before)]
+    _load([(l["key"], expired, ed) for l in legs],
+          [date.fromisoformat(x) for x in life if x <= last_day and D.day_closed(date.fromisoformat(x))])
     peak, low, exit_info, path = 0.0, 0.0, None, []
     rows_by_key = {}
     for x in life:
@@ -241,7 +277,6 @@ def _trade(und, e, ed, d0, entry_hm, legs_cfg, lots, cal, tp, sl, trail, days_be
         if not D.day_closed(dx):
             warnings.append(f"{e}: position still open (data ends {x})")
             break
-        D.ensure([(l["key"], expired, ed) for l in legs], dx, best_effort=True)
         a, b = D.ist_ts(dx, 9, 15), D.ist_ts(dx, 15, 29)
         ser = D.series([l["key"] for l in legs], a - 6 * 86400, b)
         for l in legs:
@@ -276,7 +311,8 @@ def _trade(und, e, ed, d0, entry_hm, legs_cfg, lots, cal, tp, sl, trail, days_be
         if not day_close:
             raise ValueError("no prices after entry")
         t_last, mtm, prices = day_close
-        exit_info = (t_last, prices, "expiry day exit" if last_day == e else f"time exit ({days_before} day(s) before expiry)", mtm)
+        exit_info = (t_last, prices, f"square-off {exit_hm[0]:02d}:{exit_hm[1]:02d}" if intraday else
+                     "expiry day exit" if last_day == e else f"time exit ({days_before} day(s) before expiry)", mtm)
     t_x, prices, reason, mtm = exit_info
     xs = _last(_index_minutes(und, datetime.fromtimestamp(t_x, D.IST).date()), t_x)
     for l, p in zip(legs, prices):

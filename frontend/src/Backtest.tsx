@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useMemo, useState } from 'react'
 import { EChart } from './charts'
 import { inr } from './lib'
-import Positional, { BATMAN, type PosStrategy } from './Positional'
+import Positional, { BATMAN, BATMAN_DAILY, type PosStrategy } from './Positional'
 
 // ---------------------------------------------------------------- strategy model
 type Operand = { type: string; field?: string; period?: number; mult?: number; level?: string; value?: number }
@@ -60,7 +60,8 @@ const TURTLE: Strategy = {
   sizing: SZ_FIXED, // 1 lot by default; switch to '% risk of capital' to size by capital
 }
 const TEMPLATES: [string, Strategy][] = [['Supertrend + Pivot (intraday options)', DEFAULT], ['Turtle Breakout – 20-day high, long only', TURTLE],
-  ['Batman – no adjustment (monthly, positional)', BATMAN as unknown as Strategy]]
+  ['Batman – no adjustment (monthly, positional)', BATMAN as unknown as Strategy],
+  ['Batman – daily intraday (30-40 DTE)', BATMAN_DAILY as unknown as Strategy]]
 const INDICATORS: Record<string, string> = { candle: 'Candle', number: 'Number', supertrend: 'SuperTrend', ema: 'EMA', sma: 'SMA', rsi: 'RSI', pivot: 'Pivot Point', dhigh: 'N-day high (daily)', dlow: 'N-day low (daily)' }
 const PIV_LEVELS = ['PP', 'R1', 'R2', 'R3', 'S1', 'S2', 'S3', 'PDH', 'PDL', 'PDC']
 const OPS: Record<string, string> = { above: 'Higher than', below: 'Less than', crosses_above: 'Crosses Above', crosses_below: 'Crosses Below' }
