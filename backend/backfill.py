@@ -23,6 +23,19 @@ def _daily_ranges(und: str) -> dict[str, tuple[float, float]]:
     k = f"dailyhl:{und}"
     v = D.kv_get(k, 6 * 3600)
     if v is None:
+        try:
+            v = _daily_fetch(und)
+            D.kv_set(k, v)
+        except (D.AuthError, D.ApiError):
+            v = D.kv_get(k)  # last known (from R2)
+            if v is None:
+                raise
+            D._mem[k] = (time.time(), v)
+    return v
+
+
+def _daily_fetch(und: str) -> dict:
+    if True:  # noqa: SIM108
         key = D.INDICES[und]["key"]
         v, s, today = {}, START - timedelta(days=40), D.today_ist()
         while s <= today:
@@ -30,11 +43,16 @@ def _daily_ranges(und: str) -> dict[str, tuple[float, float]]:
             for r in (D.api(f"/v3/historical-candle/{key}/days/1/{e}/{s}") or {}).get("candles", []):
                 v[r[0][:10]] = (r[3], r[2])  # low, high
             s = e + timedelta(days=1)
-        D.kv_set(k, v)
-    return v
+        return v
 
 
 def _run_items(items, d, label):
+    from .store import get_store
+    if get_store() and D.missing(items, d):  # skip what an earlier run already put in R2
+        try:
+            D.fill_from_store(items, d)
+        except Exception:  # noqa: BLE001
+            pass
     todo = D.missing(items, d)
     status["done"] += len(items) - len(todo)
     for key, expired, last in todo:
@@ -55,12 +73,13 @@ def _run_items(items, d, label):
 
 
 _last_upload = [0]
+UPLOAD_EVERY = int(__import__("os").environ.get("UPLOAD_EVERY", "1000"))
 
 
 def _maybe_upload(force: bool = False) -> None:
     """Push newly downloaded history to R2 every 1,000 contracts (and at the end)."""
     from .store import get_store
-    if not get_store() or (not force and status["done"] - _last_upload[0] < 1000):
+    if not get_store() or (not force and status["done"] - _last_upload[0] < UPLOAD_EVERY):
         return
     _last_upload[0] = status["done"]
     try:

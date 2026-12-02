@@ -12,7 +12,7 @@ from urllib.parse import urlencode
 
 import httpx
 from dotenv import load_dotenv
-from fastapi import FastAPI, Request
+from fastapi import BackgroundTasks, FastAPI, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -302,8 +302,9 @@ def _forward(und, expiry, contracts, spot, t, d, quotes):
 
 
 @app.post("/api/state")
-def state(req: StateReq, request: Request):
+def state(req: StateReq, request: Request, background: BackgroundTasks):
     und = req.index
+    background.add_task(_flush_writeback)
     if req.live:
         if not is_admin(getattr(request.state, "user", None)):
             return JSONResponse({"error": "forbidden", "detail": "Live mode is not available"}, status_code=403)
@@ -431,6 +432,16 @@ def state(req: StateReq, request: Request):
     }
 
 
+def _flush_writeback():
+    """After responding, save anything fetched live from Upstox into R2 so the next visit is fast."""
+    if D.WRITE_BACK and D._dirty:
+        try:
+            from .r2sync import flush_dirty
+            flush_dirty()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 @app.get("/api/meta")
 def meta(request: Request):
     if MISSING_ENV:
@@ -468,8 +479,9 @@ def _epoch(s: str) -> int:
 
 
 @app.post("/api/series")
-def series(req: SeriesReq):
+def series(req: SeriesReq, background: BackgroundTasks):
     und = req.index
+    background.add_task(_flush_writeback)
     d, t, _ = parse_ts(req.ts, und)
     day0, day1 = D.ist_ts(d, 9, 15), D.ist_ts(d, 15, 29)
     idx_key = D.INDICES[und]["key"]

@@ -42,6 +42,73 @@ def _key_folders() -> dict[str, tuple[str, str]]:
     return meta
 
 
+def merge_put(st, path: str, data: bytes, kind: str) -> None:
+    """Upload, merging with what is already in R2 so no machine ever drops another's data."""
+    if kind == "opt":
+        remote = st.get(path)
+        if remote:
+            ents = unpack_bundle(remote)
+            ents.update({k: b for k, b in unpack_bundle(data).items() if b or k not in ents})
+            data = pack_bundle(dict(sorted(ents.items())))
+    elif kind == "idx":
+        remote = st.get(path)
+        if remote:
+            r, l = unpack_json(remote), unpack_json(data)
+            rows = {x[0]: x for x in r["rows"]}
+            rows.update({x[0]: x for x in l["rows"]})
+            data = pack_json({"rows": [rows[t] for t in sorted(rows)], "days": sorted(set(r["days"]) | set(l["days"]))})
+    st.put(path, data)
+
+
+def _bundle(keys: list[str], day: str) -> bytes | None:
+    ents: dict[str, bytes] = {}
+    for i in range(0, len(keys), 500):
+        chunk = keys[i:i + 500]
+        q = ",".join("?" * len(chunk))
+        with D._lock:
+            for (key,) in D._db.execute(f"SELECT key FROM fetched WHERE day=? AND key IN ({q})", [day] + chunk):
+                ents.setdefault(key, b"")
+            for key, blob in D._db.execute(f"SELECT key, data FROM optday WHERE day=? AND key IN ({q})", [day] + chunk):
+                ents[key] = blob
+    return pack_bundle(dict(sorted(ents.items()))) if ents else None
+
+
+def _idx_month(key: str, mon: str) -> bytes | None:
+    lo = D.ist_ts(datetime.strptime(mon + "-01", "%Y-%m-%d").date(), 0, 0)
+    nxt = (datetime.strptime(mon + "-28", "%Y-%m-%d") + __import__("datetime").timedelta(days=5)).strftime("%Y-%m")
+    hi = D.ist_ts(datetime.strptime(nxt + "-01", "%Y-%m-%d").date(), 0, 0)
+    with D._lock:
+        rows = [list(r) for r in D._db.execute("SELECT ts, o, h, l, c, v, oi FROM candles WHERE key=? AND ts>=? AND ts<? ORDER BY ts", (key, lo, hi))]
+        days = sorted(r[0] for r in D._db.execute("SELECT day FROM fetched WHERE key=? AND day LIKE ?", (key, mon + "%")))
+    return pack_json({"rows": rows, "days": days}) if rows or days else None
+
+
+def flush_dirty() -> int:
+    """Upload what this instance fetched from Upstox on demand (called after the response)."""
+    st = get_store()
+    if not st or not D._dirty:
+        return 0
+    items = list(D._dirty.items())
+    D._dirty.clear()
+    jobs = []
+    for gk, vals in items:
+        if gk[0] == "opt":
+            _, und, folder = gk
+            keys = [k for k, m in D._key_meta.items() if m == (und, folder)]
+            for day in vals:
+                data = _bundle(keys, day)
+                if data:
+                    jobs.append((f"opt/{und}/{folder}/{day}.bin", data, "opt"))
+        else:
+            for mon in vals:
+                data = _idx_month(gk[1], mon)
+                if data:
+                    jobs.append((f"idx/{safe(gk[1])}/{mon}.json.gz", data, "idx"))
+    with ThreadPoolExecutor(16) as ex:
+        list(ex.map(lambda j: merge_put(st, *j), jobs))
+    return len(jobs)
+
+
 def export(verbose: bool = True) -> dict:
     st = get_store()
     if not st:
@@ -98,20 +165,7 @@ def export(verbose: bool = True) -> dict:
         h = hashlib.sha1(data).hexdigest()
         if manifest.get(path) == h:
             return path, h, False
-        if kind == "opt":  # merge with what is already there (e.g. added by the daily job)
-            remote = st.get(path)
-            if remote:
-                ents = unpack_bundle(remote)
-                ents.update({k: b for k, b in unpack_bundle(data).items() if b or k not in ents})
-                data = pack_bundle(dict(sorted(ents.items())))
-        elif kind == "idx":
-            remote = st.get(path)
-            if remote:
-                r, l = unpack_json(remote), unpack_json(data)
-                rows = {x[0]: x for x in r["rows"]}
-                rows.update({x[0]: x for x in l["rows"]})
-                data = pack_json({"rows": [rows[t] for t in sorted(rows)], "days": sorted(set(r["days"]) | set(l["days"]))})
-        st.put(path, data)
+        merge_put(st, path, data, kind)
         return path, h, True
 
     t0 = time.time()

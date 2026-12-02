@@ -21,7 +21,9 @@ from .store import get_store, kv_path, pack_json, safe, unpack_bundle, unpack_js
 ON_VERCEL = bool(_os.environ.get("VERCEL"))
 TOKEN_FILE = ROOT / ".token.json"
 # Vercel has no persistent disk: use /tmp as a per-instance cache, R2 is the shared store
-DB_FILE = Path("/tmp/algosim-cache.db") if ON_VERCEL else ROOT / "data" / "cache.db"
+DB_FILE = Path(_os.environ["DB_PATH"]) if _os.environ.get("DB_PATH") else Path("/tmp/algosim-cache.db") if ON_VERCEL else ROOT / "data" / "cache.db"
+WRITE_BACK = ON_VERCEL or bool(_os.environ.get("WRITE_BACK"))  # save on-demand Upstox fetches to R2
+_dirty: dict[tuple, set] = {}  # ("opt", und, folder) -> days, ("idx", key) -> months
 PERSIST_KV = ("expired_expiries:", "contracts:", "days:", "future:", "dailyhl:", "master")
 BASE = "https://api.upstox.com"
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -141,6 +143,8 @@ class RateLimited(ApiError):
 
 
 _tl = threading.local()
+BG_MIN = int(_os.environ.get("BG_PER_MIN", "300"))
+BG_30MIN = int(_os.environ.get("BG_PER_30MIN", "1350"))
 
 
 class _Limiter:
@@ -168,7 +172,7 @@ class _Limiter:
                 if bg and now < self.cool_until:
                     pass
                 elif bg:  # background backfill leaves headroom for interactive use
-                    ok = sec < 12 and mn < 300 and len(self.hist) < 1350 and now >= self.cool_until
+                    ok = sec < 12 and mn < BG_MIN and len(self.hist) < BG_30MIN and now >= self.cool_until
                     if not ok:
                         pass
                     else:
@@ -251,6 +255,7 @@ def master() -> list[dict]:
             m = kv_get("master")
             if m is None:
                 raise
+            _mem["master"] = (time.time(), m)
     return m
 
 
@@ -287,6 +292,7 @@ def expired_expiries(und: str) -> list[str]:
             v = kv_get(k)  # last known list (from R2)
             if v is None:
                 raise
+            _mem[k] = (time.time(), v)  # don't retry the refresh on every call
     return v
 
 
@@ -439,12 +445,17 @@ def _store(key: str, candles: list, days: list[str]) -> None:
             _db.executemany("INSERT OR REPLACE INTO optday VALUES(?,?,?)", recs)
             _db.executemany("INSERT OR IGNORE INTO fetched VALUES(?,?)", [(key, d) for d in days])
             _db.commit()
+            if WRITE_BACK and key in _key_meta:
+                _dirty.setdefault(("opt",) + _key_meta[key], set()).update(set(by) | set(days))
         return
     rows = [(key, parse_candle_ts(c[0]), c[1], c[2], c[3], c[4], c[5], c[6] if len(c) > 6 else 0) for c in candles]
     with _lock:
         _db.executemany("INSERT OR REPLACE INTO candles VALUES(?,?,?,?,?,?,?,?)", rows)
         _db.executemany("INSERT OR IGNORE INTO fetched VALUES(?,?)", [(key, d) for d in days])
         _db.commit()
+        if WRITE_BACK:
+            months = {datetime.fromtimestamp(r[1], IST).strftime("%Y-%m") for r in rows} | {x[:7] for x in days}
+            _dirty.setdefault(("idx", key), set()).update(months)
 
 
 def _fetch(key: str, d: date, expired: bool, last: date | None) -> None:
@@ -610,6 +621,7 @@ def trading_days(und: str) -> list[str]:
             v = kv_get(k)
             if v is None:
                 raise
+            _mem[k] = (time.time(), v)
     return v
 
 
