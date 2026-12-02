@@ -281,3 +281,6 @@ nav a { cursor: pointer; }
 .expchips button.on { border-color: #2563eb; background: #eff6ff; box-shadow: 0 0 0 1px #2563eb; }
 .warnbox { background: #fff7ed; border: 1px solid #fed7aa; color: #9a3412; padding: 10px 12px; border-radius: 8px; margin: 8px 0; }
 @media (max-width: 760px) { .bdrow { grid-template-columns: 1fr 1fr; } }
+
+.okbox { background: #f0fdf4; border: 1px solid #bbf7d0; color: #166534; padding: 10px 12px; border-radius: 8px; margin: 8px 0; }
+.tbl.small td, .tbl.small th { font-size: 13px; padding: 4px 8px; }

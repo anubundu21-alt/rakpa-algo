@@ -263,6 +263,35 @@ export default function BatmanDay() {
             <div><label>Closed</label><b>{res.exitDate === day ? '' : res.exitDate + ' '}{res.exitTime} · {res.exitReason}</b></div>
             <div><label>Best / worst during the trade</label><b><span className="pos">{inr(res.maxMtm, 0)}</span> / <span className="neg">{inr(res.minMtm, 0)}</span></b></div>
           </div>
+          {(() => {
+            const mins: [string, number][] = res.minutes
+            if (!mins.length) return null
+            const best = mins.reduce((a, m) => (m[1] > a[1] ? m : a), mins[0])
+            const worst = mins.reduce((a, m) => (m[1] < a[1] ? m : a), mins[0])
+            const pct = (v: number) => `${((100 * v) / res.margin).toFixed(2)}%`
+            const hit = res.exitReason.startsWith('target'), stopped = res.exitReason.startsWith('stop')
+            // P&L at fixed times after entry
+            const marks: [string, number][] = [['15 min', 15], ['30 min', 30], ['1 hour', 60], ['2 hours', 120], ['3 hours', 180], ['4 hours', 240]]
+            const rows = marks.filter(([, k]) => k < mins.length).map(([l, k]) => [l, mins[k - 1]] as [string, [string, number]])
+            rows.push(['Close', mins[mins.length - 1]])
+            return (<>
+              <div className={hit ? 'okbox' : 'warnbox'}>
+                {hit ? <>Target reached at {res.exitTime}.</>
+                  : <>Target {res.tp ? <>₹{inr(res.tp, 0)} ({pct(res.tp)})</> : ''} was <b>not reached</b> — the best P&L during the trade was <b>₹{inr(best[1], 0)} ({pct(best[1])})</b> at {best[0].slice(6)}{stopped ? <>, then the stop-loss ₹{inr(res.sl, 0)} hit at {res.exitTime}</> : ''}.
+                    {' '}Any target above {pct(Math.max(best[1], 0))} gives this same result.</>}
+                <div className="muted small" style={{ marginTop: 6 }}>For reference: this position earns about ₹{inr(res.profile?.net?.theta || 0, 0)} per full day from time decay ({pct(res.profile?.net?.theta || 0)} of margin); most of the intraday P&L comes from the index moving and from option prices changing.</div>
+              </div>
+              <table className="tbl small">
+                <thead><tr><th>After entry</th>{rows.map(([l]) => <th key={l}>{l}</th>)}</tr></thead>
+                <tbody>
+                  <tr><td>Time</td>{rows.map(([l, m]) => <td key={l}>{m[0].slice(6)}</td>)}</tr>
+                  <tr><td>P&L</td>{rows.map(([l, m]) => <td key={l} className={m[1] >= 0 ? 'pos' : 'neg'}>₹{inr(m[1], 0)}</td>)}</tr>
+                  <tr><td>% of margin</td>{rows.map(([l, m]) => <td key={l} className={m[1] >= 0 ? 'pos' : 'neg'}>{pct(m[1])}</td>)}</tr>
+                </tbody>
+              </table>
+              <div className="muted small">Best ₹{inr(best[1], 0)} at {best[0].slice(6)} · worst ₹{inr(worst[1], 0)} at {worst[0].slice(6)}</div>
+            </>)
+          })()}
           <div className="eq"><EChart option={{
             animation: false, grid: { left: 60, right: 16, top: 16, bottom: 30 }, tooltip: { trigger: 'axis' },
             xAxis: { type: 'category', data: res.minutes.map((m: any) => m[0]) }, yAxis: { type: 'value', scale: true },
