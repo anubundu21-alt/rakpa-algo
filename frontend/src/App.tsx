@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { dayState, preload } from './dayState'
 import {
   Leg, PLeg, Quote, SimState, STRATEGIES, Template, analyse, daysBetween, spanMargin, MLeg, MarginInfo, fmtDate, fmtTs, inr,
   legSig, thumbPayoff, toMin, withMin, SOD, EOD,
@@ -133,7 +134,11 @@ function Simulator({ me }: { me: any }) {
     const quiet = silent.current
     silent.current = false
     const showSpin = quiet ? null : setTimeout(() => { if (id === reqId.current) setLoading(true) }, 400)
-    post('/api/state', { index, ts, expiry, live, width, legs: sigs.map((s) => { const [e, k, t] = s.split('|'); return { expiry: e, strike: +k, type: t } }) })
+    const legReq = sigs.map((s) => { const [e, k, t] = s.split('|'); return { expiry: e, strike: +k, type: t as 'CE' | 'PE' } })
+    // history: one day file per (day, expiry) from R2/CDN, every minute computed in the browser (instant);
+    // live mode still asks the server (Upstox option chain)
+    const req: Promise<SimState> = live ? post('/api/state', { index, ts, expiry, live, width, legs: legReq }) : dayState(index, ts, expiry, legReq, width)
+    req
       .then((j: SimState) => {
         if (id !== reqId.current) return
         setErr(null); setAuth(true); setSt(j)
@@ -143,6 +148,7 @@ function Simulator({ me }: { me: any }) {
         setLegs((ls) => ls.some((l) => l.entry == null && q[legSig(l)]?.ltp != null)
           ? ls.map((l) => (l.entry == null && q[legSig(l)]?.ltp != null ? { ...l, entry: q[legSig(l)].ltp! } : l)) : ls)
         if (j.ts !== ts && !live) setTs(j.ts)
+        if (!live) preload(index, days, j.day, j.expiry)
         // keep filling strikes / legs that Upstox hasn't delivered yet, without blocking the UI
         const more = (j as any).pending > 0 || j.legs.some((q) => q.error && !/expired|not found|no data/.test(q.error))
         setFilling(more)
@@ -162,7 +168,7 @@ function Simulator({ me }: { me: any }) {
       })
       .finally(() => { if (showSpin) clearTimeout(showSpin); if (id === reqId.current) setLoading(false) })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [index, ts, expiry, sigKey, live, tick, nonce, width])
+  }, [index, ts, expiry, sigKey, live, tick, nonce, width, days.length > 0])
 
   // ---- live polling (Upstox option chain API, every 5s)
   useEffect(() => {
@@ -361,7 +367,7 @@ function Simulator({ me }: { me: any }) {
         <button onClick={() => shiftDay(1)}>+1d</button>
       </div>
 
-      <main className={`body ${hideChain ? 'nochain' : ''} ${loading && !live ? 'busy' : ''}`}>
+      <main className={`body ${hideChain ? 'nochain' : ''} ${loading && !live && !st ? 'busy' : ''}`}>
         {!hideChain && (
           <section className="panel left">
             <div className="quote">

@@ -13,7 +13,7 @@ from urllib.parse import urlencode
 import httpx
 from dotenv import load_dotenv
 from fastapi import BackgroundTasks, FastAPI, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -434,6 +434,36 @@ def backtest(req: BacktestReq, background: BackgroundTasks):
         return BT.run(req.strategy, req.start, req.end)
     except (ValueError, KeyError) as e:
         return JSONResponse({"error": "strategy", "detail": f"Strategy problem: {e}"}, status_code=400)
+
+
+@app.get("/api/day")
+def day_file(index: str = "NIFTY", date: str = "", expiry: str | None = None):
+    """One gzip JSON per (index, day, expiry) for client-side time travel. Closed, complete days are
+    immutable: cached by the CDN and the browser for a year."""
+    from datetime import date as _date
+    from . import dayfile as DF
+    days = D.trading_days(index)
+    if date not in days:
+        return JSONResponse({"error": "nodata", "detail": f"{date} is not a trading day"}, status_code=404)
+    try:
+        data, complete, exp = DF.get_bytes(index, _date.fromisoformat(date), expiry)
+    except LookupError as e:
+        return JSONResponse({"error": "nodata", "detail": str(e)}, status_code=404)
+    cache = "public, max-age=31536000, immutable" if complete else "no-store"
+    headers = {"Content-Encoding": "gzip", "Cache-Control": cache, "X-Expiry": exp}
+    if complete:
+        headers["CDN-Cache-Control"] = "max-age=31536000"
+        headers["Vercel-CDN-Cache-Control"] = "max-age=31536000"
+    return Response(content=data, media_type="application/json", headers=headers)
+
+
+@app.get("/api/settle")
+def settle_price(index: str = "NIFTY", expiry: str = ""):
+    from . import dayfile as DF
+    v = DF.settle(index, expiry)
+    if v is None:
+        return JSONResponse({"error": "nodata"}, status_code=404)
+    return JSONResponse({"settle": v}, headers={"Cache-Control": "public, max-age=31536000, immutable"})
 
 
 def _strategies_path(user: str) -> str:
