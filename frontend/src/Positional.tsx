@@ -137,7 +137,7 @@ export default function Positional({ s, setS, header, save, saved, loadSaved, re
     setErr(''); setRes(null); setOpen(null); setRunning(true)
     const all = { trades: [] as any[], warnings: [] as string[] }
     const chunks = monthChunks(from, to)
-    // months are independent: run 4 at a time, show results as they arrive (sorted by date)
+    // months are independent: run 6 at a time on the server; the result is shown once, when every month is done
     let done = 0, next = 0
     const sequential = daily && !!s.entry.maxOpen // "max open trades" needs the open trades of the previous month
     let state: any = null
@@ -150,13 +150,15 @@ export default function Positional({ s, setS, header, save, saved, loadSaved, re
         if (!r.ok) throw new Error(j.detail || 'Backtest failed')
         if (sequential) state = j.state || null
         all.trades.push(...j.trades); all.warnings.push(...j.warnings)
-        all.trades.sort((a, b) => (a.date + a.entryTime).localeCompare(b.date + b.entryTime)); all.warnings.sort()
         done++
         setProgress(`Backtesting ${done}/${chunks.length} months…`)
-        setRes({ trades: [...all.trades], warnings: [...all.warnings] })
       }
     }
-    try { await Promise.all(sequential ? [worker()] : [worker(), worker(), worker(), worker()]) } catch (e: any) { setErr(e.message) } finally { setRunning(false); setProgress('') }
+    try {
+      await Promise.all(sequential ? [worker()] : Array.from({ length: 6 }, worker))
+      all.trades.sort((a, b) => (a.date + a.entryTime).localeCompare(b.date + b.entryTime)); all.warnings.sort()
+      setRes({ trades: all.trades, warnings: all.warnings })
+    } catch (e: any) { setErr(e.message) } finally { setRunning(false); setProgress('') }
   }
 
   const st = useMemo(() => {
@@ -323,6 +325,18 @@ export default function Positional({ s, setS, header, save, saved, loadSaved, re
           </section>
 
           {st && res && <>
+            {(() => {
+              const miss = res.warnings.filter((w) => /not downloaded/.test(w))
+              const noPx = res.warnings.filter((w) => /no price data/.test(w))
+              if (!miss.length && !noPx.length) return null
+              const name = (m: string) => new Date(m + '-01T00:00:00').toLocaleString('en-IN', { month: 'short', year: 'numeric' })
+              const months = (ws: string[]) => [...new Set(ws.map((w) => w.slice(0, 7)))].sort().map(name).join(', ')
+              return <div className="warnbox">
+                <b>{miss.length + noPx.length} trading day(s) skipped — results below cover only the {res.trades.length} days with complete prices.</b>
+                {miss.length > 0 && <div>• {miss.length} day(s): option prices not downloaded yet ({months(miss)}). The cloud download fills these automatically; run again later.</div>}
+                {noPx.length > 0 && <div>• {noPx.length} day(s): the far strikes had no trades by the entry time in the stored data ({months(noPx)}), so no fair fill price exists. Details in the notes below.</div>}
+              </div>
+            })()}
             <section className="bcard">
               <div className="kpis">
                 <div><label>Total P&L</label><b className={st.total >= 0 ? 'pos' : 'neg'}>₹{inr(st.total, 0)}</b></div>

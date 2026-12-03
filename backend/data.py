@@ -762,6 +762,21 @@ def _sget(path: str):
 
 def fill_from_store(items: list[tuple[str, bool, date | None]], d: date) -> None:
     """Load the day bundles (and 6 days of look-back) for these contracts from R2 into the local cache."""
+    _fill_paths(_store_paths(items, d))
+
+
+def fill_many(jobs: list[tuple[list, date]], threads: int = 32) -> None:
+    """Many (items, day) at once: every R2 file needed is fetched once, all in parallel."""
+    seen, paths = set(), []
+    for items, d in jobs:
+        for p in _store_paths(items, d):
+            if p[1] not in seen:
+                seen.add(p[1])
+                paths.append(p)
+    _fill_paths(paths, threads)
+
+
+def _store_paths(items, d: date) -> list:
     fo: set[tuple[str, str]] = set()
     paths = []
     for key, _, _ in items:
@@ -776,9 +791,13 @@ def fill_from_store(items: list[tuple[str, bool, date | None]], d: date) -> None
         for back in range(7):
             x = d - timedelta(days=back)
             paths.append(("opt", f"opt/{und}/{folder}/{x.isoformat()}.bin", x.isoformat()))
+    return paths
+
+
+def _fill_paths(paths: list, threads: int = 16) -> None:
     if not paths:
         return
-    with ThreadPoolExecutor(16) as ex:
+    with ThreadPoolExecutor(threads) as ex:
         res = list(ex.map(lambda p: (p, _sget(p[1])), paths))
     for (kind, _path, extra), data in res:
         if not data:

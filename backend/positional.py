@@ -63,6 +63,35 @@ def _load(items: list[tuple], days: list[date]) -> None:
             D.ensure(items, d, best_effort=True)
 
 
+def _prefetch_range(und: str, tdays: list[str], months: list[str], start: str, end: str, dmin: int, hold_days) -> None:
+    """Fetch every R2 file the date range needs (index months + option day bundles for the entry and
+    holding days) in ONE parallel batch, instead of day by day."""
+    if not D.get_store():
+        return
+    key = D.INDICES[und]["key"]
+    jobs, cons_of = [], {}
+    days = [x for x in tdays if start <= x <= end and D.day_closed(date.fromisoformat(x))]
+    for i, x in enumerate(days):
+        dx = date.fromisoformat(x)
+        jobs.append(([(key, False, None)], dx))
+        e = next((m for m in months if (date.fromisoformat(m) - dx).days >= dmin), None)
+        if not e:
+            continue
+        if e not in cons_of:
+            try:
+                cons_of[e] = D.option_contracts(und, e)[:1]
+            except Exception:  # noqa: BLE001
+                cons_of[e] = []
+        if not cons_of[e]:
+            continue
+        item = [(cons_of[e][0]["key"], D.is_expired(und, e), date.fromisoformat(e))]
+        j = tdays.index(x)
+        for h in tdays[j:j + (hold_days or 1)]:
+            if h <= e and D.day_closed(date.fromisoformat(h)):
+                jobs.append((item, date.fromisoformat(h)))
+    D.fill_many(jobs)
+
+
 def _forward(quotes: dict, spot: float) -> float:
     """quotes: {(strike, type): (price, trade_ts)} -> synthetic forward (median of up to 3 parities)."""
     strikes = sorted({k for k, _ in quotes})
@@ -98,6 +127,7 @@ def run(s: dict, start: str, end: str) -> dict:
         max_open = max(0, int(ent.get("maxOpen", 0) or 0))
         open_until = list((s.get("_state") or {}).get("openUntil", []))  # exit times of trades still open
         months = monthly_expiries(und)
+        _prefetch_range(und, tdays, months, start, end, dmin, hold_days)
         for x in tdays:
             if not (start <= x <= end) or not D.day_closed(date.fromisoformat(x)) or date.fromisoformat(x).weekday() > 4:
                 continue  # weekends = special (Muhurat) sessions are skipped
@@ -198,6 +228,12 @@ def _select(und, e, ed, d0, entry_hm, legs_cfg, lots, cal, fixed=None, upstox=Fa
                 best = (k, err, dl)
         return best
 
+    def beyond(typ, k, n):
+        """n-th strike further OTM than k that has a real price (far months: often only every 100/500 trades)."""
+        far = [x for x in strikes if (x < k if typ == "PE" else x > k) and (x, typ) in quotes]
+        far.sort(reverse=(typ == "PE"))
+        return far[n - 1] if len(far) >= n else None
+
     chosen = []
     for lc in ([] if fixed else legs_cfg):
         typ, side = lc.get("type", "PE"), lc.get("side", "SELL")
@@ -212,7 +248,7 @@ def _select(und, e, ed, d0, entry_hm, legs_cfg, lots, cal, fixed=None, upstox=Fa
             if c["type"] == typ and c["side"] == "SELL" and buys:
                 b = buys[0]
                 if (typ == "PE" and c["strike"] >= b) or (typ == "CE" and c["strike"] <= b):
-                    c["strike"] = b - step if typ == "PE" else b + step
+                    c["strike"] = beyond(typ, b, 1) or (b - step if typ == "PE" else b + step)
 
     def build(ch):
         out = []
@@ -235,7 +271,9 @@ def _select(und, e, ed, d0, entry_hm, legs_cfg, lots, cal, fixed=None, upstox=Fa
                 raise ValueError(f"{c['strike']:g} {c['type']} did not trade on {d0} before {entry_hm[0]:02d}:{entry_hm[1]:02d}")
     legs = build(chosen)
     if not legs:
-        raise ValueError("chosen strike has no price")
+        bad = next(c for c in chosen if (c["strike"], c["type"]) not in quotes)
+        raise ValueError(f"no price data: no {bad['type']} strike beyond {bad['strike']:g} traded by "
+                         f"{entry_hm[0]:02d}:{entry_hm[1]:02d} in the stored data, so the far leg cannot be filled")
     calib_note = ""
     if cal.get("on") and not fixed:
         lo_pct, hi_pct = float(cal.get("minPct", 3.5)), float(cal.get("maxPct", 4.0))
@@ -247,7 +285,7 @@ def _select(und, e, ed, d0, entry_hm, legs_cfg, lots, cal, fixed=None, upstox=Fa
                 if c["side"] == "SELL":
                     bk = next((x["strike"] for x in chosen if x["type"] == c["type"] and x["side"] == "BUY"), None)
                     if bk is not None:
-                        c2["strike"] = bk - n * step if c["type"] == "PE" else bk + n * step
+                        c2["strike"] = beyond(c["type"], bk, n) or (bk - n * step if c["type"] == "PE" else bk + n * step)
                 ch2.append(c2)
             ls = build(ch2)
             if not ls:
@@ -260,7 +298,7 @@ def _select(und, e, ed, d0, entry_hm, legs_cfg, lots, cal, fixed=None, upstox=Fa
                 best = (score, ls, pct, n)
         if best:
             legs = best[1]
-            calib_note = f"calibrated: SELL {best[3]} strike(s) beyond BUY, centre profit {best[2]:.2f}% of margin"
+            calib_note = f"calibrated: SELL {best[3]} traded strike(s) beyond BUY, centre profit {best[2]:.2f}% of margin"
     mg = entry_margin(legs, spot, ts)
     margin = mg["margin"]
     credit = credit_of(legs)

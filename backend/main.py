@@ -1,6 +1,10 @@
 """AlgoSim backend: Upstox login + options simulator API."""
 from __future__ import annotations
 
+import hashlib as _hashlib
+import json as _json
+from datetime import timedelta as _td
+
 import bisect
 import json
 import math
@@ -431,10 +435,40 @@ def positional(req: BacktestReq, background: BackgroundTasks):
     if b < a or (b - a).days > 62:
         return JSONResponse({"error": "range", "detail": "Run at most ~2 months per request (the page splits longer ranges)"}, status_code=400)
     background.add_task(_flush_writeback)
+    # finished months never change: their result is kept in R2 and returned instantly next time
+    # (the key includes a hash of the engine code, so any code change recomputes)
+    from .store import get_store, pack_json, unpack_json
+    st, ck = get_store(), None
+    if st and not (req.strategy or {}).get("_state") and D.day_closed(b + _td(days=1)):
+        body = _json.dumps({"s": req.strategy, "a": req.start, "b": req.end, "v": _ENGINE_V}, sort_keys=True)
+        ck = f"cache/positional/{_hashlib.sha256(body.encode()).hexdigest()}.json.gz"
+        try:
+            hit = st.get(ck)
+            if hit:
+                return unpack_json(hit)
+        except Exception:  # noqa: BLE001
+            pass
     try:
-        return P.run(req.strategy, req.start, req.end)
+        out = P.run(req.strategy, req.start, req.end)
     except (ValueError, KeyError) as e:
         return JSONResponse({"error": "strategy", "detail": f"Strategy problem: {e}"}, status_code=400)
+    if ck and not out.get("warnings") and not any(t.get("open") for t in out.get("trades", [])):
+        try:
+            st.put(ck, pack_json(out))
+        except Exception:  # noqa: BLE001
+            pass
+    return out
+
+
+def _engine_version() -> str:
+    import pathlib
+    h = _hashlib.sha256()
+    for f in ("positional.py", "backtest.py", "pricing.py", "data.py"):
+        h.update((pathlib.Path(__file__).parent / f).read_bytes())
+    return h.hexdigest()[:16]
+
+
+_ENGINE_V = _engine_version()
 
 
 @app.get("/api/pos/expiries")
