@@ -439,7 +439,7 @@ def positional(req: BacktestReq, background: BackgroundTasks):
     # (the key includes a hash of the engine code, so any code change recomputes)
     from .store import get_store, pack_json, unpack_json
     st, ck = get_store(), None
-    if st and not (req.strategy or {}).get("_state") and D.day_closed(b + _td(days=1)):
+    if st and D.day_closed(b + _td(days=1)):  # the key includes _state (trades still open from the month before)
         body = _json.dumps({"s": req.strategy, "a": req.start, "b": req.end, "v": _ENGINE_V}, sort_keys=True)
         ck = f"cache/positional/{_hashlib.sha256(body.encode()).hexdigest()}.json.gz"
         try:

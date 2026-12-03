@@ -7,7 +7,7 @@ import BatmanDay from './BatmanDay'
 type PLegCfg = { side: 'BUY' | 'SELL'; type: 'CE' | 'PE'; delta: number; lots: number }
 type Lim = { on: boolean; mode: 'pct_margin' | 'amount' | 'pct_credit'; value: number }
 export type PosStrategy = {
-  name: string; type: 'positional'; index: string; hold?: 'daily' | 'positional' | 'intraday'
+  name: string; type: 'positional'; index: string; hold?: 'daily' | 'positional' | 'intraday' | 'cycle'
   entry: { dteMin: number; dteMax: number; time: string; maxOpen?: number }
   legs: PLegCfg[]; lots: number
   calibrate: { on: boolean; minPct: number; maxPct: number }
@@ -15,7 +15,7 @@ export type PosStrategy = {
 }
 
 export const BATMAN: PosStrategy = {
-  name: 'Batman – every day (monthly expiry ≥ 30 days)', type: 'positional', index: 'NIFTY', hold: 'daily',
+  name: 'Batman – hold until target / stop, then re-enter', type: 'positional', index: 'NIFTY', hold: 'cycle',
   entry: { dteMin: 30, dteMax: 40, time: '09:30', maxOpen: 0 },
   legs: [
     { side: 'BUY', type: 'PE', delta: 20, lots: 1 }, { side: 'SELL', type: 'PE', delta: 16, lots: 2 },
@@ -24,12 +24,18 @@ export const BATMAN: PosStrategy = {
   lots: 1,
   calibrate: { on: true, minPct: 3.5, maxPct: 4.0 },
   exit: {
-    tp: { on: true, mode: 'pct_margin', value: 1 }, sl: { on: true, mode: 'pct_margin', value: 1 },
-    trail: { on: false, mode: 'pct_margin', activate: 2, gap: 1 }, daysBefore: 0, time: '15:00', holdDays: 1,
+    tp: { on: true, mode: 'pct_margin', value: 4 }, sl: { on: true, mode: 'pct_margin', value: 4 },
+    trail: { on: false, mode: 'pct_margin', activate: 2, gap: 1 }, daysBefore: 0, time: '15:00', holdDays: 0,
   },
 }
 
 // the original rules: one trade per monthly cycle, held until TP / SL (4% / 4%) or expiry
+// a new trade every day, closed the same day at 1% / 1% or 15:00
+export const BATMAN_DAILY: PosStrategy = {
+  ...BATMAN, name: 'Batman – new trade every day (intraday)', hold: 'daily',
+  exit: { ...BATMAN.exit, tp: { on: true, mode: 'pct_margin', value: 1 }, sl: { on: true, mode: 'pct_margin', value: 1 }, holdDays: 1 },
+}
+
 export const BATMAN_MONTHLY: PosStrategy = {
   ...BATMAN, name: 'Batman – one per month, hold to expiry', hold: 'positional',
   exit: { ...BATMAN.exit, tp: { on: true, mode: 'pct_margin', value: 4 }, sl: { on: true, mode: 'pct_margin', value: 4 } },
@@ -111,8 +117,11 @@ export default function Positional({ s, setS, header, save, saved, loadSaved, re
 }) {
   const up = (p: Partial<PosStrategy>) => setS({ ...s, ...p })
   const upEx = (p: Partial<PosStrategy['exit']>) => up({ exit: { ...s.exit, ...p } })
-  const daily = s.hold !== 'positional' // 'daily' (default) or the older 'intraday' (= daily, 1 day)
-  const sx = s.hold === 'intraday' ? { ...s, hold: 'daily' as const, exit: { ...s.exit, holdDays: 1 } } : s
+  const cycle = s.hold === 'cycle' // hold until target / stop-loss / expiry, then re-enter the next trading day
+  const daily = s.hold === 'daily' || s.hold === 'intraday'
+  // what the server runs: 'cycle' = a daily entry that waits while a trade is open (max 1), held up to expiry
+  const sx: PosStrategy = cycle ? { ...s, hold: 'daily', entry: { ...s.entry, maxOpen: 1 }, exit: { ...s.exit, holdDays: 0 } }
+    : s.hold === 'intraday' ? { ...s, hold: 'daily', exit: { ...s.exit, holdDays: 1 } } : s
   const [from, setFrom] = useState('2025-01-01')
   const [to, setTo] = useState('2026-11-30')
   const [running, setRunning] = useState(false)
@@ -139,7 +148,7 @@ export default function Positional({ s, setS, header, save, saved, loadSaved, re
     const chunks = monthChunks(from, to)
     // months are independent: run 6 at a time on the server; the result is shown once, when every month is done
     let done = 0, next = 0
-    const sequential = daily && !!s.entry.maxOpen // "max open trades" needs the open trades of the previous month
+    const sequential = sx.hold === 'daily' && !!sx.entry.maxOpen // "max open trades" needs the open trades of the previous month
     let state: any = null
     setProgress(`Backtesting 0/${chunks.length} months…`)
     const worker = async () => {
@@ -198,13 +207,17 @@ export default function Positional({ s, setS, header, save, saved, loadSaved, re
           {header}
           {modeCard}
           <section className="bcard simple">
-            <h4>{daily ? 'Every trading day' : 'Once per monthly expiry'}</h4>
+            <div className="seg holdseg">
+              <button className={cycle ? 'onb' : ''} onClick={() => up({ hold: 'cycle', exit: { ...s.exit, holdDays: 0 } })}>Hold until target / stop, then re-enter</button>
+              <button className={daily ? 'onb' : ''} onClick={() => up({ hold: 'daily' })}>New trade every day</button>
+              <button className={!daily && !cycle ? 'onb' : ''} onClick={() => up({ hold: 'positional' })}>One trade per monthly expiry</button>
+            </div>
             <div className="sentence">
               <span>Index</span>
               <select value={s.index} onChange={(e) => up({ index: e.target.value })}><option>NIFTY</option><option>BANKNIFTY</option></select>
               <span>· enter at</span>
               <input type="time" value={s.entry.time} onChange={(e) => up({ entry: { ...s.entry, time: e.target.value } })} />
-              {daily ? <>
+              {daily || cycle ? <>
                 <span>on the nearest monthly expiry at least</span>
                 <input type="number" min={1} value={s.entry.dteMin} onChange={(e) => up({ entry: { ...s.entry, dteMin: +e.target.value } })} />
                 <span>days away</span>
@@ -227,6 +240,8 @@ export default function Positional({ s, setS, header, save, saved, loadSaved, re
               <input type="time" value={s.exit.time} onChange={(e) => upEx({ time: e.target.value })} />
               <span>{daily ? ((s.exit.holdDays ?? 1) === 1 ? 'the same day' : (s.exit.holdDays ? `on day ${s.exit.holdDays}` : 'on expiry day')) : 'on expiry day'}</span>
             </div>
+            {cycle && <p className="hint">Profit and loss are checked <b>every minute of every day</b> the trade is open — including the next morning's opening (a gap-up/gap-down exits at 09:15 at that price, even if it is above the target).
+              It is <b>not</b> held to expiry when the target is reached earlier. After a trade closes, a new one is entered at the next {s.entry.time} (the same morning if it closed before {s.entry.time}, otherwise the next trading day). One trade open at a time.</p>}
             <p className="muted small">Position: {s.legs.map((l) => `${l.side} ${l.lots * s.lots} × ${l.delta}Δ ${l.type === 'PE' ? 'put' : 'call'}`).join(' + ')} (lots; strikes picked by delta at entry). 0 = rule off.</p>
             <button className="btn small" onClick={() => setAdv((a) => !a)}>{adv ? '▲ Hide advanced settings' : '▼ Advanced settings (legs, deltas, holding days, trailing SL…)'}</button>
           </section>
@@ -237,17 +252,20 @@ export default function Positional({ s, setS, header, save, saved, loadSaved, re
               <label>Index<select value={s.index} onChange={(e) => up({ index: e.target.value })}><option>NIFTY</option><option>BANKNIFTY</option></select></label>
               <label>Expiry<div className="seg"><button className="onb">Monthly</button></div></label>
               <label>Holding<div className="seg">
+                <button className={cycle ? 'onb' : ''} onClick={() => up({ hold: 'cycle', exit: { ...s.exit, holdDays: 0 } })}>Until target / stop, re-enter</button>
                 <button className={daily ? 'onb' : ''} onClick={() => up({ hold: 'daily' })}>New trade every day</button>
-                <button className={!daily ? 'onb' : ''} onClick={() => up({ hold: 'positional' })}>One trade per monthly expiry</button>
+                <button className={!daily && !cycle ? 'onb' : ''} onClick={() => up({ hold: 'positional' })}>One trade per monthly expiry</button>
               </div></label>
               <label>Enter when days to expiry ≥<input type="number" min={1} value={s.entry.dteMin} onChange={(e) => up({ entry: { ...s.entry, dteMin: +e.target.value } })} /></label>
-              {!daily && <label>and ≤<input type="number" min={1} value={s.entry.dteMax} onChange={(e) => up({ entry: { ...s.entry, dteMax: +e.target.value } })} /></label>}
+              {!daily && !cycle && <label>and ≤<input type="number" min={1} value={s.entry.dteMax} onChange={(e) => up({ entry: { ...s.entry, dteMax: +e.target.value } })} /></label>}
               <label>Entry time<input type="time" value={s.entry.time} onChange={(e) => up({ entry: { ...s.entry, time: e.target.value } })} /></label>
             </div>
             {daily && <div className="lgrid">
               <label>Max open trades at once (0 = no limit)<input type="number" min={0} value={s.entry.maxOpen ?? 0} onChange={(e) => up({ entry: { ...s.entry, maxOpen: Math.max(0, +e.target.value) } })} /></label>
             </div>}
-            <p className="muted small">{daily
+            <p className="muted small">{cycle
+              ? `Enters at ${s.entry.time} on the nearest monthly expiry with at least ${s.entry.dteMin} days left, holds until the target, stop-loss or expiry day ${s.exit.time}, then re-enters at the next ${s.entry.time}.`
+              : daily
               ? `Every trading day: enters at ${s.entry.time} on the nearest monthly expiry with at least ${s.entry.dteMin} days left.${s.entry.maxOpen ? ` No new entry while ${s.entry.maxOpen} trade(s) are still open.` : ' Trades can overlap (each needs its own margin).'}`
               : `Enters on the first trading day of each monthly cycle that is ${s.entry.dteMin}–${s.entry.dteMax} days before the monthly expiry. One trade per expiry.`}</p>
           </section>
@@ -357,7 +375,7 @@ export default function Positional({ s, setS, header, save, saved, loadSaved, re
             </section>
             <section className="bcard">
               <h4>Trades ({res.trades.length})</h4>
-              <p className="muted small">{daily ? `One new trade per day, held up to ${s.exit.holdDays || 'expiry'}${s.exit.holdDays ? ' day(s)' : ''}.` : 'One trade per monthly expiry.'} Click a row for the payoff at entry, Greeks and the day-by-day MTM.</p>
+              <p className="muted small">{cycle ? 'One trade at a time: held until target / stop-loss / expiry, then a new trade at the next entry time.' : daily ? `One new trade per day, held up to ${s.exit.holdDays || 'expiry'}${s.exit.holdDays ? ' day(s)' : ''}.` : 'One trade per monthly expiry.'} Click a row for the payoff at entry, Greeks and the day-by-day MTM.</p>
               <table className="tbl trades">
                 <thead><tr><th>Entry</th><th>Exit</th><th>Expiry (DTE)</th><th>Position</th><th>Centre profit</th><th>Margin</th><th>Exit reason</th><th>P&L</th></tr></thead>
                 <tbody>{res.trades.map((t, i) => (

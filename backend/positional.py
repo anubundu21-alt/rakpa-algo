@@ -143,7 +143,7 @@ def run(s: dict, start: str, end: str) -> dict:
                 continue
             try:
                 t = _trade(und, e, date.fromisoformat(e), date.fromisoformat(x), (eh, em), legs_cfg, lots, cal, tp, sl, trail,
-                           0, (xh, xm), tdays, warnings, hold_days=hold_days)
+                           0 if hold_days else days_before, (xh, xm), tdays, warnings, hold_days=hold_days)
             except Exception as err:  # noqa: BLE001
                 warnings.append(f"{x} ({e}): skipped ({err})")
                 days_out.append({"date": x, "pnl": 0, "trades": 0, "skipped": 1, "signals": 1})
