@@ -3,6 +3,9 @@ on:
   schedule:
     - cron: "45 11 * * *"        # every day 17:15 IST: keeps filling history until complete (then ~1 min)
   workflow_dispatch: {}          # or start it any time from the Actions tab
+permissions:
+  contents: read
+  actions: write                 # lets an unfinished run start the next one
 concurrency:
   group: upstox-data             # never runs at the same time as the daily job
   cancel-in-progress: false
@@ -15,8 +18,10 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - run: pip install -r requirements.txt
-      - run: python -m backend.backfill_job
+      - id: dl
+        run: python -m backend.backfill_job
         env:
+          JOB_MINUTES: "300"
           UPLOAD_EVERY: "300"
           BG_PER_MIN: "420"
           BG_PER_30MIN: "1800"
@@ -61,3 +66,8 @@ jobs:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           R2_BUCKET: ${{ secrets.R2_BUCKET }}
+      - name: Not finished yet - start the next run now (no waiting until tomorrow)
+        if: steps.dl.outputs.more == '1'
+        run: gh workflow run backfill.yml --ref "${GITHUB_REF_NAME}"
+        env:
+          GH_TOKEN: ${{ github.token }}

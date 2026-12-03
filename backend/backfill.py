@@ -17,6 +17,13 @@ UNDERLYINGS = ["NIFTY", "BANKNIFTY"]
 MARGIN = 30  # strikes stored beyond the range the index traded in (covers the visible option chain)
 START = date(2024, 10, 1)
 MONTHLY_DAYS = 70  # monthly expiries are stored from this many days before expiry (positional strategies)
+DEADLINE: float | None = None  # epoch seconds: stop cleanly (GitHub job time limit), the next run resumes
+
+
+class TimeUp(Exception):
+    pass
+
+
 status: dict = {"state": "idle", "done": 0, "total": 0, "phase": "", "current": "", "started": None, "error": None}
 _thread: threading.Thread | None = None
 
@@ -83,6 +90,8 @@ def _run_items(items, d, label, check: list[date] | None = None):
     todo = todo_now()
     status["done"] += len(items) - len(todo)
     for key, expired, last in todo:
+        if DEADLINE and time.time() > DEADLINE:
+            raise TimeUp()
         while True:
             try:
                 D._fetch(key, d, expired, last)
@@ -213,6 +222,9 @@ def _one_pass() -> bool:
             _run_items(items, fetch_day, label, check)
         _maybe_upload(force=True)
         status.update(state="complete", current="", phase="done")
+        return True
+    except TimeUp:
+        status.update(state="timeup", current="", error="time limit reached - continuing in the next run")
         return True
     except D.AuthError as e:
         status.update(state="paused", error=f"Upstox login needed ({e})")
