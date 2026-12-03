@@ -1,6 +1,8 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "regions": ["bom1"],
+  "regions": [
+    "bom1"
+  ],
   "services": {
     "app": {
       "root": ".",
@@ -13,9 +15,40 @@
     }
   },
   "rewrites": [
-    { "source": "/api/(.*)", "destination": { "service": "app" } },
-    { "source": "/login", "destination": { "service": "app" } },
-    { "source": "/callback", "destination": { "service": "app" } },
-    { "source": "/(.*)", "destination": { "service": "frontend" } }
+    {
+      "source": "/api/(.*)",
+      "destination": {
+        "service": "app"
+      }
+    },
+    {
+      "source": "/login",
+      "destination": {
+        "service": "app"
+      }
+    },
+    {
+      "source": "/callback",
+      "destination": {
+        "service": "app"
+      }
+    },
+    {
+      "source": "/(.*)",
+      "destination": {
+        "service": "frontend"
+      }
+    }
+  ],
+  "headers": [
+    {
+      "source": "/assets/(.*)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=31536000, immutable"
+        }
+      ]
+    }
   ]
 }
