@@ -497,11 +497,13 @@ def day_file(index: str = "NIFTY", date: str = "", expiry: str | None = None):
         data, complete, exp = DF.get_bytes(index, _date.fromisoformat(date), expiry)
     except LookupError as e:
         return JSONResponse({"error": "nodata", "detail": str(e)}, status_code=404)
-    cache = "public, max-age=31536000, immutable" if complete else "no-store"
-    headers = {"Content-Encoding": "gzip", "Cache-Control": cache, "X-Expiry": exp}
+    headers = {"Content-Encoding": "gzip", "X-Expiry": exp}
     if complete:
-        headers["CDN-Cache-Control"] = "max-age=31536000"
-        headers["Vercel-CDN-Cache-Control"] = "max-age=31536000"
+        headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        headers["CDN-Cache-Control"] = headers["Vercel-CDN-Cache-Control"] = "max-age=31536000"
+    else:  # today / still filling: shared for 1 min, stale copy served instantly while it refreshes
+        headers["Cache-Control"] = "public, max-age=0, must-revalidate"
+        headers["CDN-Cache-Control"] = headers["Vercel-CDN-Cache-Control"] = "max-age=60, stale-while-revalidate=600"
     return Response(content=data, media_type="application/json", headers=headers)
 
 
@@ -563,7 +565,7 @@ def meta(request: Request):
 
 @app.get("/api/days")
 def days(index: str = "NIFTY"):
-    return D.trading_days(index)
+    return JSONResponse(D.trading_days(index), headers={"Cache-Control": "private, max-age=300"})
 
 
 class SeriesLeg(Leg):

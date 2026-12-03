@@ -57,8 +57,9 @@ function loadSettle(und: string, expiry: string): Promise<number | null> {
 /** Warm the cache for neighbouring days (called after a day is shown). */
 export function preload(und: string, days: string[], day: string, expiry: string) {
   const i = days.indexOf(day)
+  const today = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10)
   for (const d of [days[i + 1], days[i - 1]]) {
-    if (!d) continue
+    if (!d || d >= today) continue // today's file is built live on the server: only when asked for
     loadDay(und, d).catch(() => {})
     if (expiry >= d) loadDay(und, d, expiry).catch(() => {})
   }

@@ -1,5 +1,12 @@
 import { useEffect, useRef } from 'react'
-import * as echarts from 'echarts'
+import * as echarts from 'echarts/core'
+import { BarChart, CandlestickChart, LineChart } from 'echarts/charts'
+import { DataZoomComponent, GridComponent, LegendComponent, MarkAreaComponent, MarkLineComponent, MarkPointComponent, TitleComponent, TooltipComponent } from 'echarts/components'
+import { CanvasRenderer } from 'echarts/renderers'
+
+// only the pieces the app uses (keeps the first download small)
+echarts.use([LineChart, BarChart, CandlestickChart, GridComponent, TooltipComponent, LegendComponent, DataZoomComponent,
+  MarkLineComponent, MarkAreaComponent, MarkPointComponent, TitleComponent, CanvasRenderer])
 import { Analysis, Row, inr } from './lib'
 
 export function EChart({ option, style }: { option: any; style?: React.CSSProperties }) {

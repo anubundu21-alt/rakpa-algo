@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { dayState, preload } from './dayState'
 import {
   Leg, PLeg, Quote, SimState, STRATEGIES, Template, analyse, daysBetween, spanMargin, MLeg, MarginInfo, fmtDate, fmtTs, inr,
   legSig, thumbPayoff, toMin, withMin, SOD, EOD,
 } from './lib'
 import { EChart, payoffOption, seriesOption } from './charts'
-import Backtest from './Backtest'
+const Backtest = lazy(() => import('./Backtest'))
 
 const INDICES = ['NIFTY', 'BANKNIFTY', 'FINNIFTY', 'MIDCPNIFTY']
 const BADGE: Record<string, string> = { NIFTY: '50', BANKNIFTY: 'BN', FINNIFTY: 'FN', MIDCPNIFTY: 'MC' }
@@ -32,10 +32,23 @@ const loadSaved = (): Saved[] => { try { return JSON.parse(localStorage.getItem(
 
 let nextId = 1
 
+/** Day the simulator opens on: the latest CLOSED trading day (its data file is pre-built and loads instantly).
+ *  Today (market still open) is one click away with ▶ / Live. */
+function openDay(d: string[]): string {
+  const now = new Date(Date.now() + 5.5 * 3600e3) // IST
+  const today = now.toISOString().slice(0, 10)
+  const closed = now.getUTCHours() * 60 + now.getUTCMinutes() >= 15 * 60 + 40
+  const past = d.filter((x) => x < today || (x === today && closed))
+  return past.length ? past[past.length - 1] : d[d.length - 1]
+}
+
 // ---------------------------------------------------------------- sign-in gate
 export default function App() {
-  const [me, setMe] = useState<any>(null)
-  const load = () => fetch('/api/meta').then((r) => r.json()).then(setMe).catch(() => setMe({ error: true }))
+  const [me, setMe] = useState<any>(() => { try { const m = JSON.parse(localStorage.getItem('algosim.me') || 'null'); return m && !m.needAuth && !m.missingEnv ? m : null } catch { return null } })
+  const load = () => fetch('/api/meta').then((r) => r.json()).then((m) => {
+    try { localStorage.setItem('algosim.me', JSON.stringify(m)) } catch { /* private mode */ }
+    setMe(m)
+  }).catch(() => setMe((cur: any) => cur || { error: true }))
   useEffect(() => { load() }, [])
   if (!me) return <div className="boot">Loading…</div>
   if (me.missingEnv) return <div className="boot neg">Server setup incomplete: {me.missingEnv.join(', ')}</div>
@@ -115,12 +128,15 @@ function Simulator({ me }: { me: any }) {
 
   // ---- trading days
   useEffect(() => {
+    const ck = `algosim.days.${index}`
+    const use = (d: string[]) => { if (!d.length) return; setDays(d); setTs((cur) => cur || `${openDay(d)}T09:15`) }
+    try { use(JSON.parse(localStorage.getItem(ck) || '[]')) } catch { /* ignore */ }
     fetch(`/api/days?index=${index}`).then(async (r) => {
-      if (r.status === 401) { const j = await r.json().catch(() => ({})); if (j.error === 'needauth') location.reload(); else setErr(j.detail || 'Data not available'); return }
+      if (r.status === 401) { const j = await r.json().catch(() => ({})); if (j.error === 'needauth') { localStorage.removeItem('algosim.me'); location.reload() } else setErr(j.detail || 'Data not available'); return }
       if (!r.ok) { const j = await r.json().catch(() => ({})); setErr(j.detail || `Server error ${r.status}`); return }
       const d: string[] = await r.json()
-      setDays(d)
-      setTs((cur) => cur || `${d[d.length - 1]}T09:15`)
+      try { localStorage.setItem(ck, JSON.stringify(d)) } catch { /* ignore */ }
+      use(d)
     }).catch(() => setErr('Backend not reachable'))
   }, [index])
 
@@ -302,7 +318,7 @@ function Simulator({ me }: { me: any }) {
         <div className="status">{loading ? <span className="spin">Loading data…</span> : filling ? <span className="spin soft">Filling strikes…</span> : err ? <span className="neg">{err}</span> : <span className="dot" />}</div>
       </header>
 
-      {page === 'bt' ? <Backtest /> : (<>
+      {page === 'bt' ? <Suspense fallback={<div className="boot">Loading…</div>}><Backtest /></Suspense> : (<>
       <div className="bar2">
         <div className="idx">
           <span className="badge">{BADGE[index]}</span>
