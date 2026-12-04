@@ -1,9 +1,10 @@
 // Positional (multi-day) option strategies with delta-based strikes — e.g. the No-Adjustment Batman.
 import DateRange from './DateRange'
-import { Fragment, useMemo, useState, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { EChart, payoffOption } from './charts'
 import { analyse, inr, type PLeg } from './lib'
 import BatmanDay from './BatmanDay'
+import RunReport from './RunReport'
 
 type PLegCfg = { side: 'BUY' | 'SELL'; type: 'CE' | 'PE'; delta: number; lots: number }
 type Lim = { on: boolean; mode: 'pct_margin' | 'amount' | 'pct_credit'; value: number }
@@ -353,56 +354,14 @@ export default function Positional({ s, setS, header, save, saved, loadSaved, re
                 {noPx.length > 0 && <div>• {noPx.length} day(s): the far strikes had no trades by the entry time in the stored data ({months(noPx)}), so no fair fill price exists. Details in the notes below.</div>}
               </div>
             })()}
-            <section className="bcard">
-              <div className="kpis">
-                <div><label>Total P&L</label><b className={st.total >= 0 ? 'pos' : 'neg'}>₹{inr(st.total, 0)}</b></div>
-                <div><label>Trades</label><b>{st.n}</b></div>
-                <div><label>Win rate</label><b>{st.winRate.toFixed(1)}%</b></div>
-                <div><label>Profit factor</label><b>{st.pf === Infinity ? '∞' : st.pf.toFixed(2)}</b></div>
-                <div><label>Avg win / loss</label><b><span className="pos">{inr(st.avgWin, 0)}</span> / <span className="neg">{inr(st.avgLoss, 0)}</span></b></div>
-                <div><label>Max drawdown</label><b className="neg">₹{inr(st.mdd, 0)}</b></div>
-                <div><label>Max margin needed (all open trades)</label><b>₹{inr(st.maxMargin, 0)}</b></div>
-                <div><label>Return on that margin</label><b className={st.roi >= 0 ? 'pos' : 'neg'}>{st.roi.toFixed(1)}%</b></div>
-                <div><label>Avg days held</label><b>{st.avgDays.toFixed(1)}</b></div>
-              </div>
-              <div className="eq"><EChart option={{
-                animation: false, grid: { left: 60, right: 16, top: 16, bottom: 30 }, tooltip: { trigger: 'axis' },
-                xAxis: { type: 'category', data: st.curve.map((c) => c[0]) }, yAxis: { type: 'value', scale: true },
-                series: [{ name: 'Cumulative P&L', type: 'line', data: st.curve.map((c) => c[1]), lineStyle: { width: 2, color: '#2563eb' }, areaStyle: { opacity: 0.08, color: '#2563eb' } }],
-              }} /></div>
-            </section>
-            <section className="bcard">
-              <h4>Trades ({res.trades.length})</h4>
-              <p className="muted small">{cycle ? 'One trade at a time: held until target / stop-loss / expiry, then a new trade at the next entry time.' : daily ? `One new trade per day, held up to ${s.exit.holdDays || 'expiry'}${s.exit.holdDays ? ' day(s)' : ''}.` : 'One trade per monthly expiry.'} Click a row for the payoff at entry, Greeks and the day-by-day MTM.</p>
-              <table className="tbl trades">
-                <thead><tr><th>Entry</th><th>Exit</th><th>Expiry (DTE)</th><th>Position</th><th>Centre profit</th><th>Margin</th><th>Exit reason</th><th>P&L</th></tr></thead>
-                <tbody>{res.trades.map((t, i) => (
-                  <Fragment key={i}>
-                    <tr className="click" onClick={() => setOpen(open === i ? null : i)}>
-                      <td>{t.date} {t.entryTime}<small className="muted"><br />@{t.entrySpot}</small></td>
-                      <td>{t.exitDate} {t.exitTime}<small className="muted"><br />@{t.exitSpot} · {t.daysHeld}d</small></td>
-                      <td>{t.expiry} ({t.dte})</td>
-                      <td>{t.legs.map((l: any, j: number) => (
-                        <div key={j} className="legline"><span className={`tag ${l.side === 'SELL' ? 's' : 'b'}`}>{l.side}</span> {l.qty} × <b>{l.strike} {l.opt}</b>
-                          <span className="muted"> Δ{Math.abs(l.delta).toFixed(2)} · {l.entry} → {l.exit}</span></div>
-                      ))}</td>
-                      <td>₹{inr(t.credit, 0)}<small className="muted"><br />{t.creditPct}%</small></td>
-                      <td>₹{inr(t.margin, 0)}</td>
-                      <td>{t.exitReason}<small className="muted"><br />max {inr(t.maxMtm, 0)} / min {inr(t.minMtm, 0)}</small></td>
-                      <td className={t.pnl >= 0 ? 'pos' : 'neg'}>{inr(t.pnl, 0)}</td>
-                    </tr>
-                    {open === i && <tr className="detail"><td colSpan={8}><Profile t={t} />
-                      {t.legs.map((l: any, j: number) => <div key={j}>{l.side} {l.qty} × {l.strike} {l.opt} · IV {(l.iv * 100).toFixed(1)}% · Δ {l.delta.toFixed(3)} (target {l.tdelta}) · {l.entry} → {l.exit} · <b className={l.pnl >= 0 ? 'pos' : 'neg'}>{inr(l.pnl, 2)}</b></div>)}
-                      <div className="muted">{t.entryReason}</div>
-                    </td></tr>}
-                  </Fragment>
-                ))}</tbody>
-              </table>
-              {res.warnings.length > 0 && <details className="warn"><summary>{res.warnings.length} notes (skipped months / missing data)</summary>{res.warnings.map((w, i) => <div key={i}>{w}</div>)}</details>}
-            </section>
           </>}
         </div>
       </div>
+      {st && res && <RunReport name={s.name} index={s.index} from={from} to={to} trades={res.trades} warnings={res.warnings}
+        onEdit={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+        detail={(t) => <><Profile t={t} />
+          {t.legs.map((l: any, j: number) => <div key={j}>{l.side} {l.qty} × {l.strike} {l.opt} · IV {(l.iv * 100).toFixed(1)}% · Δ {l.delta.toFixed(3)} (target {l.tdelta}) · {l.entry} → {l.exit} · <b className={l.pnl >= 0 ? 'pos' : 'neg'}>{inr(l.pnl, 2)}</b></div>)}
+          <div className="muted">{t.entryReason} · centre profit ₹{inr(t.credit, 0)} ({t.creditPct}%) · margin ₹{inr(t.margin, 0)} · max {inr(t.maxMtm, 0)} / min {inr(t.minMtm, 0)}</div></>} />}
     </div>
   )
 }

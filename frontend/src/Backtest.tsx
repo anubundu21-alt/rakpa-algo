@@ -1,6 +1,6 @@
-import { createContext, Fragment, useContext, useEffect, useMemo, useState } from 'react'
-import { EChart } from './charts'
+import { createContext, useContext, useEffect, useMemo, useState } from 'react'
 import DateRange from './DateRange'
+import RunReport from './RunReport'
 import { inr } from './lib'
 import Positional, { BATMAN, BATMAN_DAILY, BATMAN_MONTHLY, type PosStrategy } from './Positional'
 
@@ -317,30 +317,6 @@ function monthChunks(a: string, b: string): [string, string][] {
   return out
 }
 
-function stats(days: any[], trades: any[]) {
-  const total = days.reduce((a, d) => a + d.pnl, 0)
-  const wins = trades.filter((t) => t.pnl > 0), losses = trades.filter((t) => t.pnl < 0)
-  let peak = 0, cum = 0, mdd = 0
-  const curve = days.map((d) => { cum += d.pnl; peak = Math.max(peak, cum); mdd = Math.min(mdd, cum - peak); return [d.date, +cum.toFixed(2)] })
-  const gp = wins.reduce((a, t) => a + t.pnl, 0), gl = -losses.reduce((a, t) => a + t.pnl, 0)
-  const traded = days.filter((d) => d.trades > 0)
-  const maxMargin = trades.reduce((a, t) => Math.max(a, t.margin || 0), 0)
-  return {
-    maxMargin, roi: maxMargin ? (100 * total) / maxMargin : 0,
-    total, curve, mdd, trades: trades.length, winRate: trades.length ? (100 * wins.length) / trades.length : 0,
-    avgWin: wins.length ? gp / wins.length : 0, avgLoss: losses.length ? -gl / losses.length : 0,
-    pf: gl ? gp / gl : wins.length ? Infinity : 0, daysTraded: traded.length,
-    winDays: traded.filter((d) => d.pnl > 0).length,
-    best: traded.length ? Math.max(...traded.map((d) => d.pnl)) : 0, worst: traded.length ? Math.min(...traded.map((d) => d.pnl)) : 0,
-  }
-}
-
-function toCSV(trades: any[]) {
-  const rows = [['date', 'side', 'entry_time', 'exit_time', 'entry_spot', 'exit_spot', 'leg', 'qty', 'entry_price', 'exit_price', 'leg_exit_reason', 'leg_pnl', 'trade_pnl', 'trade_exit_reason', 'margin_needed']]
-  for (const t of trades) for (const l of t.legs) rows.push([t.date, t.side, t.entryTime, t.exitTime, t.entrySpot, t.exitSpot, `${l.side} ${l.opt === 'FUT' ? 'FUT' : l.strike + ' ' + l.opt} ${l.expiry}`, l.qty, l.entry, l.exit, l.exitReason, l.pnl, t.pnl, t.exitReason, t.margin])
-  return rows.map((r) => r.join(',')).join('\n')
-}
-
 // ---------------------------------------------------------------- page
 export default function Backtest() {
   const [s, setS] = useState<Strategy>(() => {
@@ -407,24 +383,9 @@ export default function Backtest() {
         if (!r.ok) throw new Error(j.detail || 'Backtest failed')
         state = j.state || null
         all.days.push(...j.days); all.trades.push(...j.trades); all.warnings.push(...j.warnings)
-        setRes({ ...all, days: [...all.days], trades: [...all.trades] })
       }
+      setRes(all)
     } catch (e: any) { setErr(e.message) } finally { setRunning(false); setProgress('') }
-  }
-
-  const st = useMemo(() => (res ? stats(res.days, res.trades) : null), [res])
-  const monthly = useMemo(() => {
-    const m: Record<string, { pnl: number; trades: number; days: number; signals: number; skipped: number }> = {}
-    for (const d of res?.days || []) {
-      const k = d.date.slice(0, 7); m[k] = m[k] || { pnl: 0, trades: 0, days: 0, signals: 0, skipped: 0 }
-      m[k].pnl += d.pnl; m[k].trades += d.trades; m[k].days += 1; m[k].signals += d.signals || 0; m[k].skipped += d.skipped || 0
-    }
-    return Object.entries(m)
-  }, [res])
-
-  const downloadCSV = () => {
-    const blob = new Blob([toCSV(res!.trades)], { type: 'text/csv' })
-    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `${s.name.replace(/\W+/g, '_')}_${from}_${to}.csv`; a.click()
   }
 
   const header = (
@@ -654,84 +615,8 @@ export default function Backtest() {
       </div>
       <p className="muted small qnote">Signals: index 1-min data → {s.interval} candles. Fills: the real contract's price when the signal candle closes. SL/TP checked every minute. Margin = SPAN + exposure (calibrated to Upstox).</p>
 
-      <div className="qres">
-          {st && res && (
-            <>
-              <section className="bcard">
-                <div className="kpis">
-                  <div><label>Total P&L</label><b className={st.total >= 0 ? 'pos' : 'neg'}>₹{inr(st.total, 0)}</b></div>
-                  <div><label>Trades</label><b>{st.trades}</b></div>
-                  <div><label>Win rate</label><b>{st.winRate.toFixed(1)}%</b></div>
-                  <div><label>Profit factor</label><b>{st.pf === Infinity ? '∞' : st.pf.toFixed(2)}</b></div>
-                  <div><label>Avg win / loss</label><b><span className="pos">{inr(st.avgWin, 0)}</span> / <span className="neg">{inr(st.avgLoss, 0)}</span></b></div>
-                  <div><label>Max drawdown</label><b className="neg">₹{inr(st.mdd, 0)}</b></div>
-                  <div><label>Winning days</label><b>{st.winDays}/{st.daysTraded}</b></div>
-                  <div><label>Max money needed (margin)</label><b>₹{inr(st.maxMargin, 0)}</b></div>
-                  <div><label>Return on that money</label><b className={st.roi >= 0 ? 'pos' : 'neg'}>{st.roi.toFixed(1)}%</b></div>
-                  <div><label>Best / worst day</label><b><span className="pos">{inr(st.best, 0)}</span> / <span className="neg">{inr(st.worst, 0)}</span></b></div>
-                </div>
-                <div className="eq">
-                  <EChart option={{
-                    animation: false, grid: { left: 60, right: 16, top: 16, bottom: 30 }, tooltip: { trigger: 'axis' },
-                    xAxis: { type: 'category', data: st.curve.map((c) => c[0]) }, yAxis: { type: 'value', scale: true },
-                    series: [
-                      { name: 'Cumulative P&L', type: 'line', showSymbol: false, data: st.curve.map((c) => c[1]), lineStyle: { width: 2, color: '#2563eb' }, areaStyle: { opacity: 0.08, color: '#2563eb' } },
-                      { name: 'Day P&L', type: 'bar', data: res.days.map((d) => ({ value: d.pnl, itemStyle: { color: d.pnl >= 0 ? 'rgba(22,163,74,.5)' : 'rgba(220,38,38,.5)' } })) },
-                    ],
-                  }} />
-                </div>
-              </section>
-              <section className="bcard">
-                <div className="hrow"><h4>Monthly</h4><button className="btn small" onClick={downloadCSV}>⬇ Trades CSV</button></div>
-                <table className="tbl"><thead><tr><th>Month</th><th>Days checked</th><th>Trades</th><th>P&L</th><th>Note</th></tr></thead>
-                  <tbody>{monthly.map(([m, v]) => <tr key={m}><td>{m}</td><td>{v.days}</td><td>{v.trades}</td><td className={v.pnl >= 0 ? 'pos' : 'neg'}>{inr(v.pnl, 0)}</td>
-                    <td className="muted small">{v.skipped ? <span className="neg">{v.skipped} entr{v.skipped === 1 ? 'y' : 'ies'} skipped – price data missing (see notes)</span>
-                      : !v.trades && !v.signals ? 'No entry signal this month (conditions never met)' : ''}</td></tr>)}</tbody>
-                </table>
-              </section>
-              <section className="bcard">
-                <h4>Trades ({res.trades.length})</h4>
-                <p className="muted small">
-                  Signal = what the index rule said. Position = the order placed for that signal (from your legs:
-                  {' '}{s.legs.map((l, i) => s.type === 'time' ? `${l.side} ${l.opt}` : `long → ${l.side} ${l.optLong}, short → ${l.side} ${l.optShort}`).join('; ')}).
-                  Margin needed = money blocked to enter: option BUY = premium × qty; option SELL / futures = SPAN + exposure (same model as the simulator, calibrated to Upstox). Click a row for prices of each leg.
-                </p>
-                <table className="tbl trades">
-                  <thead><tr><th>Date</th><th>Signal</th><th>Entry</th><th>Exit</th><th>Position (orders)</th><th>Margin needed</th><th>Exit reason</th><th>P&L</th></tr></thead>
-                  <tbody>
-                    {res.trades.map((t, i) => (
-                      <Fragment key={i}>
-                        <tr className="click" onClick={() => setOpen(open === i ? null : i)}>
-                          <td>{t.date}</td>
-                          <td>{String(t.entryReason).startsWith('re-entry') ? <span className={`sig ${t.side === 'long' ? 'up' : 'dn'}`}>↻ {t.side === 'long' ? 'Long' : 'Short'} re-entry (trend on)</span> : t.side === 'long' ? <span className="sig up">▲ Long (bullish)</span> : t.side === 'short' ? <span className="sig dn">▼ Short (bearish)</span> : <span className="sig">⏱ Time entry</span>}</td>
-                          <td>{t.entryTime}<small> @{t.entrySpot}</small></td><td>{t.exitTime}<small> @{t.exitSpot}</small></td>
-                          <td>{t.legs.map((l: any, j: number) => (
-                            <div key={j} className="legline">
-                              <span className={`tag ${l.side === 'SELL' ? 's' : 'b'}`}>{l.side}</span>{' '}
-                              <b>{l.opt === 'FUT' ? 'FUTURE' : l.opt === 'PE' ? 'PUT' : 'CALL'}</b> {l.opt === 'FUT' ? l.expiry : l.strike} <span className="muted">({l.opt}, {l.qty} qty)</span>
-                              <span className="muted"> · {l.entry} → {l.exit}</span>
-                            </div>
-                          ))}</td>
-                          <td title={t.premiumPaid ? 'Option buy: premium × qty' : 'SPAN + exposure (+ premium paid)'}>₹{inr(t.margin || 0, 0)}<small className="muted"><br />{t.premiumPaid && !t.premiumReceived && t.premiumPaid === t.margin ? 'premium paid' : 'SPAN + exposure'}</small></td>
-                          <td>{t.exitReason}{t.stop != null && <small className="muted"><br />stop {t.stop}</small>}</td><td className={t.pnl >= 0 ? 'pos' : 'neg'}>{inr(t.pnl, 0)}</td>
-                        </tr>
-                        {open === i && (
-                          <tr className="detail"><td colSpan={8}>
-                            {t.legs.map((l: any, j: number) => (
-                              <div key={j}>{l.side} {l.qty} × {l.opt === 'FUT' ? 'FUT' : `${l.strike} ${l.opt}`} ({l.expiry}) · entry {l.entry} → exit {l.exit} at {l.exitTime} ({l.exitReason}) · <b className={l.pnl >= 0 ? 'pos' : 'neg'}>{inr(l.pnl, 2)}</b>{l.stale ? ' ⚠ last trade >5 min before entry' : ''}</div>
-                            ))}
-                            <div className="muted">Entry reason: {t.entryReason}</div>
-                          </td></tr>
-                        )}
-                      </Fragment>
-                    ))}
-                  </tbody>
-                </table>
-                {res.warnings.length > 0 && <details className="warn"><summary>{res.warnings.length} notes (skipped entries / missing data)</summary>{res.warnings.map((w, i) => <div key={i}>{w}</div>)}</details>}
-              </section>
-            </>
-          )}
-      </div>
+      {res && <RunReport name={s.name} index={s.index} from={from} to={to} trades={res.trades} warnings={res.warnings}
+        onEdit={() => window.scrollTo({ top: 0, behavior: 'smooth' })} />}
     </div>
     </IndCtx.Provider>
   )
