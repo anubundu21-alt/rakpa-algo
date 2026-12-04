@@ -1,4 +1,5 @@
 // Positional (multi-day) option strategies with delta-based strikes — e.g. the No-Adjustment Batman.
+import DateRange from './DateRange'
 import { Fragment, useMemo, useState, type ReactNode } from 'react'
 import { EChart, payoffOption } from './charts'
 import { analyse, inr, type PLeg } from './lib'
@@ -333,10 +334,7 @@ export default function Positional({ s, setS, header, save, saved, loadSaved, re
         <div className="btright">
           <section className="bcard sticky">
             <h4>Backtest</h4>
-            <div className="lgrid">
-              <label>From<input type="date" value={from} min="2024-10-01" onChange={(e) => setFrom(e.target.value)} /></label>
-              <label>To<input type="date" value={to} min={from} onChange={(e) => setTo(e.target.value)} /></label>
-            </div>
+            <div className="qlbl">Backtest Duration<DateRange from={from} to={to} onChange={(a, b) => { setFrom(a); setTo(b) }} /></div>
             <button className="btn green big" disabled={running} onClick={run}>{running ? progress || 'Running…' : '▶ Run backtest'}</button>
             {err && <p className="neg">{err}</p>}
             <p className="muted small">Real 1-minute prices of the exact monthly contracts. Fills at the entry minute's close; exits at the minute a rule is hit. Margin = SPAN + exposure (calibrated to Upstox) at entry.</p>

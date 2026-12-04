@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useMemo, useState } from 'react'
 import { EChart } from './charts'
+import DateRange from './DateRange'
 import { inr } from './lib'
 import Positional, { BATMAN, BATMAN_DAILY, BATMAN_MONTHLY, type PosStrategy } from './Positional'
 
@@ -363,11 +364,9 @@ export default function Backtest() {
       <div className="bltoggle"><button className="on">Backtest</button><button disabled title="Live trading is not available in AlgoSim">Live</button></div>
 
       <section className="qcard qtop">
-        <label>Backtest Duration
-          <div className="qdur"><input type="date" value={from} min="2024-10-01" onChange={(e) => setFrom(e.target.value)} /><span>To</span><input type="date" value={to} min={from} onChange={(e) => setTo(e.target.value)} /></div>
-          <div className="qquick">{[['1M', 1], ['3M', 3], ['6M', 6], ['1Y', 12]].map(([l, m]) => (
-            <button key={l} onClick={() => { const en = new Date(); const bg = new Date(en.getFullYear(), en.getMonth() - (m as number), en.getDate()); setTo(en.toISOString().slice(0, 10)); setFrom(bg.toISOString().slice(0, 10)) }}>{l}</button>))}</div>
-        </label>
+        <div className="qlbl">Backtest Duration
+          <DateRange from={from} to={to} onChange={(a, b) => { setFrom(a); setTo(b) }} />
+        </div>
         <label>Run Name<input placeholder="Enter Run Name" value={s.name} onChange={(e) => up({ name: e.target.value })} /></label>
         <label>Folder Name<select value={s.folder || 'Default'} onChange={(e) => up({ folder: e.target.value })}>{folders.map((f) => <option key={f}>{f}</option>)}</select></label>
       </section>
