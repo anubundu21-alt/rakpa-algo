@@ -7,6 +7,7 @@ import {
 import { EChart, payoffOption, seriesOption } from './charts'
 const Backtest = lazy(() => import('./Backtest'))
 import Dashboard from './Dashboard'
+import MyStrategies from './MyStrategies'
 
 const INDICES = ['NIFTY', 'BANKNIFTY', 'FINNIFTY', 'MIDCPNIFTY']
 const BADGE: Record<string, string> = { NIFTY: '50', BANKNIFTY: 'BN', FINNIFTY: 'FN', MIDCPNIFTY: 'MC' }
@@ -84,9 +85,12 @@ function Login({ onDone }: { onDone: () => void }) {
 
 function Simulator({ me }: { me: any }) {
   const isAdmin = !!me.isAdmin
-  type Page = 'dash' | 'sim' | 'bt'
-  const [page, setPage] = useState<Page>(location.hash === '#backtest' ? 'bt' : location.hash === '#simulator' ? 'sim' : 'dash')
-  const go = (p: Page) => { setPage(p); history.replaceState(null, '', p === 'bt' ? '#backtest' : p === 'sim' ? '#simulator' : '#'); window.scrollTo(0, 0) }
+  type Page = 'dash' | 'my' | 'sim' | 'bt'
+  const HASH: Record<Page, string> = { dash: '#', my: '#strategies', bt: '#backtest', sim: '#simulator' }
+  const [page, setPage] = useState<Page>(() => (Object.keys(HASH) as Page[]).find((k) => k !== 'dash' && HASH[k] === location.hash) || 'dash')
+  const go = (p: Page) => { setPage(p); history.replaceState(null, '', HASH[p]); window.scrollTo(0, 0) }
+  const openStrategy = (x: any) => { try { localStorage.setItem('algosim.bt.draft', JSON.stringify(x)); if (x.type === 'positional') localStorage.setItem('algosim.bd.mode', 'range') } catch { /* ignore */ } go('bt') }
+  const createIn = (folder: string) => { try { localStorage.setItem('algosim.bt.new', folder) } catch { /* ignore */ } go('bt') }
   const [index, setIndex] = useState('NIFTY')
   const [days, setDays] = useState<string[]>([])
   const [ts, setTs] = useState<string>('')
@@ -305,7 +309,8 @@ function Simulator({ me }: { me: any }) {
         <div className="brand" onClick={() => go('dash')}><span className="logo">◆</span> AlgoSim</div>
         <nav className="pills">
           <a className={page === 'dash' ? 'active' : ''} onClick={() => go('dash')}>Dashboard</a>
-          <a className={page === 'bt' ? 'active' : ''} onClick={() => go('bt')}>Strategy Backtest</a>
+          <a className={page === 'my' ? 'active' : ''} onClick={() => go('my')}>My Strategies</a>
+          <a className={page === 'bt' ? 'active' : ''} onClick={() => go('bt')}>Backtest / Algo</a>
           <a className={page === 'sim' ? 'active' : ''} onClick={() => go('sim')}>Options Builder</a>
         </nav>
         {bf && bf.state !== 'complete' && bf.total > 0 && (
@@ -321,7 +326,7 @@ function Simulator({ me }: { me: any }) {
         <div className="status">{page !== 'sim' ? <span className="dot" /> : loading ? <span className="spin">Loading data…</span> : filling ? <span className="spin soft">Filling strikes…</span> : err ? <span className="neg">{err}</span> : <span className="dot" />}</div>
       </header>
 
-      {page === 'dash' ? <Dashboard go={go} days={days} /> : page === 'bt' ? <Suspense fallback={<div className="boot">Loading…</div>}><Backtest /></Suspense> : (<>
+      {page === 'dash' ? <Dashboard go={go} days={days} /> : page === 'my' ? <div className="dash"><MyStrategies open={openStrategy} create={createIn} /></div> : page === 'bt' ? <Suspense fallback={<div className="boot">Loading…</div>}><Backtest /></Suspense> : (<>
       <div className="bar2">
         <div className="idx">
           <span className="badge">{BADGE[index]}</span>

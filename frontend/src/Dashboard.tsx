@@ -86,7 +86,7 @@ export default function Dashboard({ go, days }: { go: (p: 'bt' | 'sim') => void;
 
         {tab === 'mine' && (
           mine == null ? <p className="dempty">Loading…</p>
-            : mine.length === 0 ? <div className="dempty">No saved strategies yet.<button onClick={() => go('bt')}>+ Create new strategy</button></div>
+            : mine.length === 0 ? <div className="dempty">No saved strategies yet.<button onClick={() => { try { localStorage.setItem('algosim.bt.new', 'Default') } catch { /* ignore */ } go('bt') }}>+ Create new strategy</button></div>
               : <div className="dgrid">
                 {mine.map((s, i) => (
                   <div className="dcard" key={i}>
