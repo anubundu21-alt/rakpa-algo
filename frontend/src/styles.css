@@ -5,7 +5,7 @@
 }
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
-body { font-family: Inter, system-ui, sans-serif; font-size: 13px; color: var(--text); background: var(--bg); }
+body { font-family: Poppins, system-ui, sans-serif; font-size: 13px; color: var(--text); background: var(--bg); }
 button, select, input { font: inherit; color: inherit; }
 button { cursor: pointer; }
 .pos { color: var(--green); } .neg { color: var(--red); } .muted { color: var(--muted); } .pad { padding: 16px; }
@@ -287,3 +287,56 @@ nav a { cursor: pointer; }
 .simple .holdseg { display: flex; margin-bottom: 14px; }
 .simple .holdseg button { flex: 1; padding: 9px 8px; font-size: 13px; }
 .simple .hint { margin-top: 8px; font-size: 12.5px; color: #4b5563; background: #f0f7ff; border: 1px solid #d6e6fb; border-radius: 8px; padding: 8px 10px; line-height: 1.5; }
+
+/* ---------------------------------------------------------------- dashboard */
+.top { height: 64px; }
+.brand { cursor: pointer; }
+nav.pills { gap: 6px; align-items: center; }
+nav.pills a { height: auto; padding: 9px 20px; border: 0; border-radius: 22px; font-size: 14.5px; font-weight: 500; color: #1f2937; cursor: pointer; }
+nav.pills a:hover { background: #f3f6fb; }
+nav.pills a.active { background: #e8f1fd; color: #1d6fd8; }
+.dash { flex: 1; overflow: auto; padding: 32px 24px 48px; }
+.dash > * { max-width: 1280px; margin-left: auto; margin-right: auto; }
+.dstats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-bottom: 30px; }
+.dstat { display: flex; align-items: center; justify-content: space-between; background: #fff; border: 1px solid #e6e8ec; border-radius: 4px; padding: 20px 12px 20px 12px; box-shadow: 0 1px 2px rgba(16,24,40,.04); }
+.dstat label { display: block; font-size: 14px; color: #6b7280; margin-bottom: 4px; }
+.dstat b { font-size: 17px; font-weight: 500; color: #111827; }
+.dico { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 6px; background: #eceef1; }
+.dico svg, .dtabs svg, .pro svg { width: 20px; height: 20px; fill: none; stroke: #374151; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.dico.big { width: 88px; height: 88px; border-radius: 16px; }
+.dico.big svg { width: 44px; height: 44px; }
+.dtabs { display: flex; position: relative; z-index: 1; }
+.dtabs button { flex: 1; display: flex; align-items: center; justify-content: center; gap: 12px; padding: 22px 12px; border: 0; background: transparent; font-size: 17px; font-weight: 600; letter-spacing: .3px; color: #374151; border-radius: 14px 14px 0 0; }
+.dtabs button svg { width: 22px; height: 22px; }
+.dtabs button.on { background: #fff; color: #1d6fd8; box-shadow: 0 -2px 8px rgba(16,24,40,.06); }
+.dtabs button.on svg { stroke: #1d6fd8; }
+.dpanel { background: #fff; border-radius: 0 0 4px 4px; padding: 18px 0 26px; box-shadow: 0 1px 2px rgba(16,24,40,.04); }
+.dash .dpanel { max-width: none; margin-left: -24px; margin-right: -24px; padding-left: 24px; padding-right: 24px; }
+.dash .dpanel > * { max-width: 1280px; margin-left: auto; margin-right: auto; }
+.dgrid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+.dcard { border: 1.5px solid #f6e3a4; border-radius: 6px; background: #fff; overflow: hidden; display: flex; flex-direction: column; }
+.dhead { display: flex; justify-content: space-between; align-items: center; padding: 9px 0 9px 10px; border-bottom: 1px solid #f1f2f4; font-size: 16px; font-weight: 600; color: #111827; }
+.pro { display: flex; align-items: center; gap: 6px; background: #fbe27a; color: #1f2937; font-size: 11.5px; font-weight: 600; padding: 4px 8px 4px 14px; clip-path: polygon(10px 0, 100% 0, 100% 100%, 10px 100%, 0 50%); }
+.pro svg { width: 17px; height: 17px; fill: #111; stroke: none; }
+.dbody { padding: 12px 16px; border-bottom: 1px solid #f1f2f4; }
+.dinst { font-size: 12px; color: #4b5563; margin-bottom: 10px; }
+.dinst b { color: #111827; font-weight: 600; font-size: 12.5px; }
+.dtags { display: flex; flex-wrap: wrap; gap: 6px; }
+.dtags span { background: #f1f2f4; border-radius: 4px; padding: 3px 8px; font-size: 11.5px; color: #374151; }
+.dnums { display: grid; grid-template-columns: 1fr 1fr; padding: 16px 12px; text-align: center; border-bottom: 1px solid #f1f2f4; background: #fcfcfd; }
+.dnums label { display: block; font-size: 12.5px; color: #4b5563; margin-bottom: 6px; }
+.dnums b { font-size: 15px; font-weight: 600; color: #111827; }
+.dnums b.sm { font-size: 13.5px; }
+.dnums small { display: block; font-size: 10.5px; color: #9ca3af; margin-top: 2px; }
+.dfoot { position: relative; padding: 15px; text-align: center; margin-top: auto; }
+.dfoot a { color: #1d6fd8; font-size: 15px; font-weight: 500; cursor: pointer; }
+.dfoot a:hover { text-decoration: underline; }
+.ribbon { position: absolute; right: 0; bottom: 14px; background: #fbe27a; font-size: 10px; font-weight: 700; padding: 3px 8px 3px 16px; clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%, 8px 50%); }
+.dmore { text-align: center; margin-top: 26px; }
+.dmore button, .dbuilder button, .dempty button { background: #2563c9; color: #fff; border: 0; border-radius: 20px; padding: 7px 14px 7px 16px; font-size: 13px; font-weight: 500; }
+.dmore button span, .dbuilder button span { margin-left: 6px; }
+.dempty { text-align: center; padding: 48px 0; color: #6b7280; font-size: 14px; display: flex; flex-direction: column; align-items: center; gap: 14px; }
+.dbuilder { display: flex; align-items: center; justify-content: space-between; gap: 24px; border: 1px solid #e6e8ec; border-radius: 6px; padding: 28px; }
+.dbuilder h3 { margin: 0 0 8px; font-size: 18px; font-weight: 600; }
+.dbuilder p { margin: 0 0 16px; color: #4b5563; font-size: 14px; max-width: 640px; line-height: 1.6; }
+@media (max-width: 900px) { .dstats { grid-template-columns: 1fr 1fr; } .dgrid { grid-template-columns: 1fr; } .dtabs button { font-size: 14px; padding: 14px 6px; } nav.pills a { padding: 8px 10px; } }

@@ -6,6 +6,7 @@ import {
 } from './lib'
 import { EChart, payoffOption, seriesOption } from './charts'
 const Backtest = lazy(() => import('./Backtest'))
+import Dashboard from './Dashboard'
 
 const INDICES = ['NIFTY', 'BANKNIFTY', 'FINNIFTY', 'MIDCPNIFTY']
 const BADGE: Record<string, string> = { NIFTY: '50', BANKNIFTY: 'BN', FINNIFTY: 'FN', MIDCPNIFTY: 'MC' }
@@ -83,8 +84,9 @@ function Login({ onDone }: { onDone: () => void }) {
 
 function Simulator({ me }: { me: any }) {
   const isAdmin = !!me.isAdmin
-  const [page, setPage] = useState<'sim' | 'bt'>(location.hash === '#backtest' ? 'bt' : 'sim')
-  const go = (p: 'sim' | 'bt') => { setPage(p); history.replaceState(null, '', p === 'bt' ? '#backtest' : '#') }
+  type Page = 'dash' | 'sim' | 'bt'
+  const [page, setPage] = useState<Page>(location.hash === '#backtest' ? 'bt' : location.hash === '#simulator' ? 'sim' : 'dash')
+  const go = (p: Page) => { setPage(p); history.replaceState(null, '', p === 'bt' ? '#backtest' : p === 'sim' ? '#simulator' : '#'); window.scrollTo(0, 0) }
   const [index, setIndex] = useState('NIFTY')
   const [days, setDays] = useState<string[]>([])
   const [ts, setTs] = useState<string>('')
@@ -300,10 +302,11 @@ function Simulator({ me }: { me: any }) {
   return (
     <div className="app">
       <header className="top">
-        <div className="brand"><span className="logo">◆</span> AlgoSim</div>
-        <nav>
-          <a className={page === 'sim' ? 'active' : ''} onClick={() => go('sim')}>Simulator</a>
+        <div className="brand" onClick={() => go('dash')}><span className="logo">◆</span> AlgoSim</div>
+        <nav className="pills">
+          <a className={page === 'dash' ? 'active' : ''} onClick={() => go('dash')}>Dashboard</a>
           <a className={page === 'bt' ? 'active' : ''} onClick={() => go('bt')}>Strategy Backtest</a>
+          <a className={page === 'sim' ? 'active' : ''} onClick={() => go('sim')}>Options Builder</a>
         </nav>
         {bf && bf.state !== 'complete' && bf.total > 0 && (
           <div className="bf" title={`Downloading all history into the local database so every date opens instantly.\n${bf.current || ''}\nDB size: ${bf.dbMB} MB${bf.error ? '\n' + bf.error : ''}`}>
@@ -315,10 +318,10 @@ function Simulator({ me }: { me: any }) {
           {isAdmin && <button className="ghost" onClick={openCov} title="Which dates are fully stored">Data coverage</button>}
           {me.authOn && <><span className="muted">{me.user}</span><button className="ghost" onClick={logout}>Sign out</button></>}
         </div>
-        <div className="status">{loading ? <span className="spin">Loading data…</span> : filling ? <span className="spin soft">Filling strikes…</span> : err ? <span className="neg">{err}</span> : <span className="dot" />}</div>
+        <div className="status">{page !== 'sim' ? <span className="dot" /> : loading ? <span className="spin">Loading data…</span> : filling ? <span className="spin soft">Filling strikes…</span> : err ? <span className="neg">{err}</span> : <span className="dot" />}</div>
       </header>
 
-      {page === 'bt' ? <Suspense fallback={<div className="boot">Loading…</div>}><Backtest /></Suspense> : (<>
+      {page === 'dash' ? <Dashboard go={go} days={days} /> : page === 'bt' ? <Suspense fallback={<div className="boot">Loading…</div>}><Backtest /></Suspense> : (<>
       <div className="bar2">
         <div className="idx">
           <span className="badge">{BADGE[index]}</span>

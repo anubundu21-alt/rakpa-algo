@@ -244,6 +244,8 @@ function toCSV(trades: any[]) {
 export default function Backtest() {
   const [s, setS] = useState<Strategy>(() => {
     try {
+      const want = localStorage.getItem('algosim.bt.open') // a sample strategy opened from the dashboard
+      if (want) { localStorage.removeItem('algosim.bt.open'); const t = TEMPLATES.find(([l]) => l === want); if (t) return clone(t[1]) }
       const d = localStorage.getItem('algosim.bt.draft'); const j = d ? JSON.parse(d) : null
       return j ? (j.type === 'positional' ? j : { ...clone(DEFAULT), ...j }) : clone(DEFAULT)
     } catch { return clone(DEFAULT) }
