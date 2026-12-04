@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useState } from 'react'
 import DateRange from './DateRange'
-import RunReport from './RunReport'
+import RunReport, { RunPage, useResultView } from './RunReport'
 import { inr } from './lib'
 import Positional, { BATMAN, BATMAN_DAILY, BATMAN_MONTHLY, type PosStrategy } from './Positional'
 
@@ -334,6 +334,8 @@ export default function Backtest() {
   const [to, setTo] = useState('2026-11-30')
   const [running, setRunning] = useState(false)
   const [progress, setProgress] = useState('')
+  const [prog, setProg] = useState<[number, number]>([0, 0])
+  const [showRes, openRes, closeRes] = useResultView()
   const [res, setRes] = useState<{ days: any[]; trades: any[]; warnings: string[] } | null>(null)
   const [err, setErr] = useState('')
   const [open, setOpen] = useState<number | null>(null)
@@ -374,6 +376,7 @@ export default function Backtest() {
     setRunning(true)
     const all = { days: [] as any[], trades: [] as any[], warnings: [] as string[] }
     const chunks = monthChunks(from, to)
+    setProg([0, chunks.length]); openRes()
     let state: any = null // open trend + account equity carried from one month to the next
     try {
       for (let i = 0; i < chunks.length; i++) {
@@ -383,6 +386,7 @@ export default function Backtest() {
         if (!r.ok) throw new Error(j.detail || 'Backtest failed')
         state = j.state || null
         all.days.push(...j.days); all.trades.push(...j.trades); all.warnings.push(...j.warnings)
+        setProg([i + 1, chunks.length])
       }
       setRes(all)
     } catch (e: any) { setErr(e.message) } finally { setRunning(false); setProgress('') }
@@ -434,6 +438,13 @@ export default function Backtest() {
   const delInd = (name: string) => up({ indicators: inds.filter((x) => x.name !== name), ...mapOps((o) => (o.ref === name ? { ...o, ref: undefined } : o)) })
   const condText = (pairs: Pair[], side: 'long' | 'short') => pairs.map((p) => `${p[side].lhs.ref || caption(p[side].lhs)} ${OPS[p[side].op]} ${p[side].rhs.ref || caption(p[side].rhs)}`).join(` ${s.join} `)
   const ts = s.trendStop || TS_OFF
+  if (showRes) {
+    return (
+      <RunPage name={s.name} folder={s.folder} from={from} to={to} running={running} done={prog[0]} total={prog[1]} err={err} onBack={closeRes}>
+        {res && <RunReport name={s.name} index={s.index} from={from} to={to} trades={res.trades} warnings={res.warnings} onEdit={closeRes} />}
+      </RunPage>
+    )
+  }
   return (
     <IndCtx.Provider value={inds}>
     <div className="q">
@@ -615,8 +626,6 @@ export default function Backtest() {
       </div>
       <p className="muted small qnote">Signals: index 1-min data → {s.interval} candles. Fills: the real contract's price when the signal candle closes. SL/TP checked every minute. Margin = SPAN + exposure (calibrated to Upstox).</p>
 
-      {res && <RunReport name={s.name} index={s.index} from={from} to={to} trades={res.trades} warnings={res.warnings}
-        onEdit={() => window.scrollTo({ top: 0, behavior: 'smooth' })} />}
     </div>
     </IndCtx.Provider>
   )

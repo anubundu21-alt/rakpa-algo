@@ -4,7 +4,7 @@ import { useMemo, useState, type ReactNode } from 'react'
 import { EChart, payoffOption } from './charts'
 import { analyse, inr, type PLeg } from './lib'
 import BatmanDay from './BatmanDay'
-import RunReport from './RunReport'
+import RunReport, { RunPage, useResultView } from './RunReport'
 
 type PLegCfg = { side: 'BUY' | 'SELL'; type: 'CE' | 'PE'; delta: number; lots: number }
 type Lim = { on: boolean; mode: 'pct_margin' | 'amount' | 'pct_credit'; value: number }
@@ -128,6 +128,8 @@ export default function Positional({ s, setS, header, save, saved, loadSaved, re
   const [to, setTo] = useState('2026-11-30')
   const [running, setRunning] = useState(false)
   const [progress, setProgress] = useState('')
+  const [prog, setProg] = useState<[number, number]>([0, 0])
+  const [showRes, openRes, closeRes] = useResultView()
   const [res, setRes] = useState<{ trades: any[]; warnings: string[] } | null>(null)
   const [err, setErr] = useState('')
   const [open, setOpen] = useState<number | null>(null)
@@ -152,7 +154,7 @@ export default function Positional({ s, setS, header, save, saved, loadSaved, re
     let done = 0, next = 0
     const sequential = sx.hold === 'daily' && !!sx.entry.maxOpen // "max open trades" needs the open trades of the previous month
     let state: any = null
-    setProgress(`Backtesting 0/${chunks.length} months…`)
+    setProgress(`Backtesting 0/${chunks.length} months…`); setProg([0, chunks.length]); openRes()
     const worker = async () => {
       while (next < chunks.length) {
         const c = chunks[next++]
@@ -162,7 +164,7 @@ export default function Positional({ s, setS, header, save, saved, loadSaved, re
         if (sequential) state = j.state || null
         all.trades.push(...j.trades); all.warnings.push(...j.warnings)
         done++
-        setProgress(`Backtesting ${done}/${chunks.length} months…`)
+        setProgress(`Backtesting ${done}/${chunks.length} months…`); setProg([done, chunks.length])
       }
     }
     try {
@@ -194,6 +196,29 @@ export default function Positional({ s, setS, header, save, saved, loadSaved, re
 
   const legEdit = (i: number, p: Partial<PLegCfg>) => up({ legs: s.legs.map((l, j) => (j === i ? { ...l, ...p } : l)) })
 
+  if (showRes && mode !== 'day') {
+    return (
+      <RunPage name={s.name} from={from} to={to} running={running} done={prog[0]} total={prog[1]} err={err} onBack={closeRes}
+        notice={st && res ? <div className="rnotice">{(() => {
+              const miss = res.warnings.filter((w) => /not downloaded/.test(w))
+              const noPx = res.warnings.filter((w) => /no price data/.test(w))
+              if (!miss.length && !noPx.length) return null
+              const name = (m: string) => new Date(m + '-01T00:00:00').toLocaleString('en-IN', { month: 'short', year: 'numeric' })
+              const months = (ws: string[]) => [...new Set(ws.map((w) => w.slice(0, 7)))].sort().map(name).join(', ')
+              return <div className="warnbox">
+                <b>{miss.length + noPx.length} trading day(s) skipped — results below cover only the {res.trades.length} days with complete prices.</b>
+                {miss.length > 0 && <div>• {miss.length} day(s): option prices not downloaded yet ({months(miss)}). The cloud download fills these automatically; run again later.</div>}
+                {noPx.length > 0 && <div>• {noPx.length} day(s): the far strikes had no trades by the entry time in the stored data ({months(noPx)}), so no fair fill price exists. Details in the notes below.</div>}
+              </div>
+            })()}</div> : null}>
+        {st && res && <RunReport name={s.name} index={s.index} from={from} to={to} trades={res.trades} warnings={res.warnings}
+        onEdit={closeRes}
+        detail={(t) => <><Profile t={t} />
+          {t.legs.map((l: any, j: number) => <div key={j}>{l.side} {l.qty} × {l.strike} {l.opt} · IV {(l.iv * 100).toFixed(1)}% · Δ {l.delta.toFixed(3)} (target {l.tdelta}) · {l.entry} → {l.exit} · <b className={l.pnl >= 0 ? 'pos' : 'neg'}>{inr(l.pnl, 2)}</b></div>)}
+          <div className="muted">{t.entryReason} · centre profit ₹{inr(t.credit, 0)} ({t.creditPct}%) · margin ₹{inr(t.margin, 0)} · max {inr(t.maxMtm, 0)} / min {inr(t.minMtm, 0)}</div></>} />}
+      </RunPage>
+    )
+  }
   if (mode === 'day') {
     return (
       <div className="bt">
@@ -341,27 +366,8 @@ export default function Positional({ s, setS, header, save, saved, loadSaved, re
             <p className="muted small">Real 1-minute prices of the exact monthly contracts. Fills at the entry minute's close; exits at the minute a rule is hit. Margin = SPAN + exposure (calibrated to Upstox) at entry.</p>
           </section>
 
-          {st && res && <>
-            {(() => {
-              const miss = res.warnings.filter((w) => /not downloaded/.test(w))
-              const noPx = res.warnings.filter((w) => /no price data/.test(w))
-              if (!miss.length && !noPx.length) return null
-              const name = (m: string) => new Date(m + '-01T00:00:00').toLocaleString('en-IN', { month: 'short', year: 'numeric' })
-              const months = (ws: string[]) => [...new Set(ws.map((w) => w.slice(0, 7)))].sort().map(name).join(', ')
-              return <div className="warnbox">
-                <b>{miss.length + noPx.length} trading day(s) skipped — results below cover only the {res.trades.length} days with complete prices.</b>
-                {miss.length > 0 && <div>• {miss.length} day(s): option prices not downloaded yet ({months(miss)}). The cloud download fills these automatically; run again later.</div>}
-                {noPx.length > 0 && <div>• {noPx.length} day(s): the far strikes had no trades by the entry time in the stored data ({months(noPx)}), so no fair fill price exists. Details in the notes below.</div>}
-              </div>
-            })()}
-          </>}
         </div>
       </div>
-      {st && res && <RunReport name={s.name} index={s.index} from={from} to={to} trades={res.trades} warnings={res.warnings}
-        onEdit={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
-        detail={(t) => <><Profile t={t} />
-          {t.legs.map((l: any, j: number) => <div key={j}>{l.side} {l.qty} × {l.strike} {l.opt} · IV {(l.iv * 100).toFixed(1)}% · Δ {l.delta.toFixed(3)} (target {l.tdelta}) · {l.entry} → {l.exit} · <b className={l.pnl >= 0 ? 'pos' : 'neg'}>{inr(l.pnl, 2)}</b></div>)}
-          <div className="muted">{t.entryReason} · centre profit ₹{inr(t.credit, 0)} ({t.creditPct}%) · margin ₹{inr(t.margin, 0)} · max {inr(t.maxMtm, 0)} / min {inr(t.minMtm, 0)}</div></>} />}
     </div>
   )
 }

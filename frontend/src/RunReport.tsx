@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { EChart } from './charts'
 import { inr } from './lib'
 
@@ -292,6 +292,53 @@ export default function RunReport({ name, index, from, to, trades, warnings = []
         </div>
         {warnings.length > 0 && <details className="warn"><summary>{warnings.length} notes (skipped entries / missing data)</summary>{warnings.map((w, i) => <div key={i}>{w}</div>)}</details>}
       </section>
+    </div>
+  )
+}
+
+// Submit opens the result as its own page (browser Back returns to the strategy).
+export function useResultView(): [boolean, () => void, () => void] {
+  const [on, setOn] = useState(false)
+  useEffect(() => {
+    const h = () => setOn(!!history.state?.runResult)
+    window.addEventListener('popstate', h)
+    return () => window.removeEventListener('popstate', h)
+  }, [])
+  const open = () => { if (!history.state?.runResult) history.pushState({ runResult: 1 }, '', location.href); setOn(true); window.scrollTo(0, 0) }
+  const close = () => { if (history.state?.runResult) history.back(); else setOn(false); window.scrollTo(0, 0) }
+  return [on, open, close]
+}
+
+export function RunPage({ name, folder, from, to, running, done, total, err, onBack, notice, children }: {
+  name: string; folder?: string; from: string; to: string; running: boolean; done: number; total: number; err: string
+  onBack: () => void; notice?: ReactNode; children?: ReactNode
+}) {
+  const pct = total ? Math.round((100 * done) / total) : 0
+  return (
+    <div className="rpage">
+      <div className="rpnav">
+        <div className="crumbs">HOME <span>›</span> STRATEGIES <span>›</span> {(folder || 'Default').toUpperCase()} <span>›</span> <b>{(name || 'Untitled').toUpperCase()}</b></div>
+        <button className="rback" onClick={onBack}>← Back to strategy</button>
+      </div>
+      {running && (
+        <div className="rload">
+          <div className="rlspin" />
+          <h3>Running backtest…</h3>
+          <p className="muted">{name || 'Untitled strategy'} · {longDate(from)} to {longDate(to)}</p>
+          <div className="rlbar"><span style={{ width: `${Math.max(3, pct)}%` }} /></div>
+          <p className="rlpct"><b>{pct}%</b> · {done} of {total} month{total === 1 ? '' : 's'} done</p>
+          <p className="muted small">The full result appears here when every month is calculated.</p>
+        </div>
+      )}
+      {!running && err && (
+        <div className="rload">
+          <h3 className="neg">Backtest failed</h3>
+          <p>{err}</p>
+          <button className="rback" onClick={onBack}>← Back to strategy</button>
+        </div>
+      )}
+      {!running && !err && notice}
+      {!running && !err && children}
     </div>
   )
 }

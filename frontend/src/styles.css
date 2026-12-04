@@ -614,3 +614,16 @@ nav.pills a.active { background: #e8f1fd; color: #1d6fd8; }
 .rpager button.on { background: var(--blue); color: #fff; } .rpager button:disabled { opacity: .35; }
 .rsec .warn { margin: 10px 14px 0; }
 @media (max-width: 900px) { .rcards, .rstats { grid-template-columns: 1fr 1fr; } .rgrid2 { grid-template-columns: 1fr; } .rtools, .rfilter { flex-wrap: wrap; } }
+
+/* ---------- result page ---------- */
+.rpage { max-width: 1240px; margin: 0 auto; padding: 14px 20px 40px; }
+.rpnav { display: flex; align-items: center; justify-content: space-between; }
+.rback { border: 1px solid var(--blue); color: var(--blue); background: #fff; border-radius: 4px; padding: 5px 12px; font-size: 12px; font-weight: 500; }
+.rback:hover { background: var(--blue-soft); }
+.rload { margin: 60px auto; max-width: 520px; background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 32px; text-align: center; }
+.rload h3 { margin: 10px 0 4px; font-weight: 600; }
+.rlspin { width: 34px; height: 34px; margin: 0 auto; border: 3px solid var(--blue-soft); border-top-color: var(--blue); border-radius: 50%; animation: r .8s linear infinite; }
+.rlbar { height: 8px; background: #eef2f7; border-radius: 4px; overflow: hidden; margin: 18px 0 8px; }
+.rlbar span { display: block; height: 100%; background: var(--blue); border-radius: 4px; transition: width .3s; }
+.rlpct { margin: 0 0 6px; }
+.rnotice { margin-top: 12px; }
