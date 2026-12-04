@@ -509,3 +509,36 @@ nav.pills a.active { background: #e8f1fd; color: #1d6fd8; }
 .drapply { border: 0; background: #0b6ec2; color: #fff; border-radius: 4px; padding: 8px 16px; font-size: 13.5px; }
 .drapply:disabled { opacity: .5; }
 @media (max-width: 600px) { .drpop { flex-direction: column; left: 0; } .drcustom { width: 280px; } }
+
+/* ---------------------------------------------------------------- add indicator modal */
+.modalbg { position: fixed; inset: 0; z-index: 100; background: rgba(17,24,39,.45); display: grid; place-items: center; padding: 16px; }
+.modal { width: 800px; max-width: 100%; background: #fff; border-radius: 6px; overflow: visible; box-shadow: 0 20px 50px rgba(0,0,0,.25); }
+.mhead { display: flex; align-items: center; justify-content: space-between; background: #7a89a3; padding: 14px 16px 14px 22px; border-radius: 6px 6px 0 0; }
+.mhead h3 { margin: 0; color: #fff; font-size: 20px; font-weight: 600; }
+.mclose { width: 34px; height: 34px; border-radius: 50%; border: 0; background: rgba(255,255,255,.12); color: #fff; font-size: 16px; }
+.mbody { display: grid; grid-template-columns: 1.1fr 1fr; gap: 44px; padding: 34px 38px 18px; border-top: 1px solid #c7cfdb; }
+.mcol { display: flex; flex-direction: column; gap: 16px; }
+.mcol > label { display: flex; flex-direction: column; gap: 8px; font-size: 14px; color: #44546f; }
+.mcol input, .mcol select { height: 34px; border: 1px solid #d3d8e0; border-radius: 4px; padding: 0 10px; font-size: 13.5px; color: #111827; background: #fff; }
+.msearch { position: relative; display: flex; align-items: center; border: 1px solid #d3d8e0; border-radius: 4px; height: 34px; padding: 0 8px; }
+.msearch > span { color: #6b7280; font-size: 16px; margin-right: 6px; }
+.msearch input { border: 0 !important; flex: 1; padding: 0 !important; height: 30px !important; outline: none; }
+.msearch button { border: 0; background: transparent; color: #4b5563; font-size: 14px; }
+.mlist { position: absolute; top: 100%; left: -1px; right: -1px; z-index: 5; background: #fff; border: 1px solid #d3d8e0; border-radius: 0 0 4px 4px; max-height: 240px; overflow: auto; box-shadow: 0 8px 18px rgba(16,24,40,.12); }
+.mlist a, .mlist span { display: block; padding: 8px 12px; font-size: 13px; color: #111827; cursor: pointer; }
+.mlist a:hover, .mlist a.on { background: #e8f1fd; }
+.mpills { display: flex; border: 1px solid #7a89a3; border-radius: 20px; overflow: hidden; width: fit-content; }
+.mpills button { white-space: nowrap; border: 0; border-right: 1px solid #7a89a3; background: #fff; padding: 7px 12px; font-size: 13px; color: #44546f; }
+.mpills button:last-child { border-right: 0; }
+.mpills button.on { background: #7a89a3; color: #fff; }
+.mpills button:disabled { color: #b8c0cc; cursor: not-allowed; }
+.mname { display: flex; align-items: center; border: 1px solid #d3d8e0; border-radius: 4px; height: 34px; padding: 0 10px; gap: 8px; }
+.mname span { color: #6b7280; }
+.mname input { border: 0 !important; flex: 1; padding: 0 !important; height: 30px !important; outline: none; }
+.mnote { margin: -6px 0 0; font-size: 11.5px; color: #6b7280; }
+.mfoot { display: flex; justify-content: flex-end; padding: 12px 14px; border-top: 1px solid #e6e8ec; }
+.msave { background: #0b6ec2; color: #fff; border: 0; border-radius: 4px; padding: 10px 52px; font-size: 14.5px; font-weight: 500; }
+.msave:disabled { opacity: .5; }
+.ibtn { border: 1px solid #d3d8e0; background: #fff; border-radius: 4px; padding: 5px 9px; font-size: 13px; }
+@media (max-width: 700px) { .mbody { grid-template-columns: 1fr; gap: 16px; padding: 20px; } }
+.indrow > span.fill { background: transparent; padding: 0; }

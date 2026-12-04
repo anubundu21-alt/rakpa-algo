@@ -71,7 +71,7 @@ def heikin_ashi(bars: list[dict]) -> list[dict]:
     for i, b in enumerate(bars):
         c = (b["o"] + b["h"] + b["l"] + b["c"]) / 4
         o = (b["o"] + b["c"]) / 2 if i == 0 else (out[-1]["o"] + out[-1]["c"]) / 2
-        out.append({**b, "o": o, "c": c, "h": max(b["h"], o, c), "l": min(b["l"], o, c)})
+        out.append({**b, "o": o, "c": c, "h": max(b["h"], o, c), "l": min(b["l"], o, c), "ha": True})
     return out
 
 
@@ -209,22 +209,25 @@ def operand_series(op: dict, bars: list[dict], day_piv: list[dict | None], bar_d
                    daily: Daily | None = None, n: int = 1) -> list[float | None]:
     t = op.get("type", "candle")
     field = {"open": "o", "high": "h", "low": "l", "close": "c"}.get(op.get("field", "close"), "c")
-    closes = [b["c"] for b in bars]
-    if t == "candle":
-        return [b[field] for b in bars]
     if t == "number":
         return [float(op.get("value", 0))] * len(bars)
-    if t == "ema":
-        return ema([b[field] for b in bars], int(op.get("period", 20)))
-    if t == "sma":
-        return sma([b[field] for b in bars], int(op.get("period", 20)))
-    if t == "rsi":
-        return rsi(closes, int(op.get("period", 14)))
-    if t == "supertrend":
+    if t in ("candle", "ema", "sma", "rsi", "supertrend"):
+        # per-indicator candles: own interval (tf minutes, only closed candles are used) and own chart type
+        ha = op.get("chart") == "heikin" and not (bars and bars[0].get("ha"))
+
+        def calc(bs: list[dict]) -> list[float | None]:
+            bs = heikin_ashi(bs) if ha else bs
+            if t == "candle":
+                return [b[field] for b in bs]
+            if t == "ema":
+                return ema([b[field] for b in bs], int(op.get("period", 20)))
+            if t == "sma":
+                return sma([b[field] for b in bs], int(op.get("period", 20)))
+            if t == "rsi":
+                return rsi([b["c"] for b in bs], int(op.get("period", 14)))
+            return supertrend(bs, int(op.get("period", 7)), float(op.get("mult", 3)))
         tf = int(op.get("tf", 0) or 0)
-        if tf > n:
-            return on_higher_tf(bars, n, tf, lambda g: supertrend(g, int(op.get("period", 7)), float(op.get("mult", 3))))
-        return supertrend(bars, int(op.get("period", 7)), float(op.get("mult", 3)))
+        return on_higher_tf(bars, n, tf, calc) if tf > n else calc(bars)
     if t == "pivot":
         lvl = op.get("level", "PP")
         return [p[lvl] if p else None for p in day_piv]
