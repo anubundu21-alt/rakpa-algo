@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 
 // Date range picker: "04-Nov-2026 To 03-Dec-2026 (a month)" + presets (Yesterday … Last year) + Custom panel.
-const MIN = '2024-10-01'
+// first day with option prices = first day of the cached trading-day list (Jan 2022 with Dhan data, else Oct 2024)
+const minDay = () => { try { return (JSON.parse(localStorage.getItem('algosim.days.NIFTY') || '[]') as string[])[0] || '2024-10-01' } catch { return '2024-10-01' } }
 const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 const nice = (s: string) => { const [y, m, d] = s.split('-'); return `${d}-${MON[+m - 1]}-${y}` }
@@ -24,7 +25,7 @@ const PRESETS: [string, () => [string, string]][] = [
   ['Last 3 months', () => { const e = new Date(); e.setDate(e.getDate() - 1); const s = new Date(e); s.setMonth(s.getMonth() - 3); s.setDate(s.getDate() + 1); return [iso(s), iso(e)] }],
   ['Last year', () => { const e = new Date(); e.setDate(e.getDate() - 1); const s = new Date(e); s.setFullYear(s.getFullYear() - 1); s.setDate(s.getDate() + 1); return [iso(s), iso(e)] }],
 ]
-const clamp = (x: string) => (x < MIN ? MIN : x)
+const clamp = (x: string) => { const m = minDay(); return x < m ? m : x }
 
 export default function DateRange({ from, to, onChange }: { from: string; to: string; onChange: (a: string, b: string) => void }) {
   const [open, setOpen] = useState(false)
@@ -56,8 +57,8 @@ export default function DateRange({ from, to, onChange }: { from: string; to: st
           {custom && (
             <div className="drcustom">
               <div className="drfields">
-                <label>Start Date<input type="date" value={a} min={MIN} max={b || today} onChange={(e) => setA(e.target.value)} /></label>
-                <label>End Date<input type="date" value={b} min={a || MIN} max={today} onChange={(e) => setB(e.target.value)} /></label>
+                <label>Start Date<input type="date" value={a} min={minDay()} max={b || today} onChange={(e) => setA(e.target.value)} /></label>
+                <label>End Date<input type="date" value={b} min={a || minDay()} max={today} onChange={(e) => setB(e.target.value)} /></label>
               </div>
               {a > b && <p className="neg small">Start date must be before the end date</p>}
               <div className="drbtns">

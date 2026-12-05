@@ -27,7 +27,7 @@ TOKEN_FILE = ROOT / ".token.json"
 DB_FILE = Path(_os.environ["DB_PATH"]) if _os.environ.get("DB_PATH") else Path("/tmp/algosim-cache.db") if ON_VERCEL else ROOT / "data" / "cache.db"
 WRITE_BACK = ON_VERCEL or bool(_os.environ.get("WRITE_BACK"))  # save on-demand Upstox fetches to R2
 _dirty: dict[tuple, set] = {}  # ("opt", und, folder) -> days, ("idx", key) -> months
-PERSIST_KV = ("expired_expiries:", "contracts:", "days:", "future:", "dailyhl:", "master")
+PERSIST_KV = ("expired_expiries:", "dhan_expiries:", "contracts:", "days:", "future:", "dailyhl:", "master")
 BASE = "https://api.upstox.com"
 IST = timezone(timedelta(hours=5, minutes=30))
 VIX_KEY = "NSE_INDEX|India VIX"
@@ -351,7 +351,18 @@ def expired_expiries(und: str) -> list[str]:
             if v is None:
                 raise
             _mem[k] = (time.time(), v)  # don't retry the refresh on every call
-    return v
+    old = dhan_expiries(und)
+    return sorted(set(v) | set(old)) if old else v
+
+
+def dhan_expiries(und: str) -> list[str]:
+    """Jan 2022 – Sep 2024 expiries whose prices came from Dhan (see dhan.py); empty until that job ran."""
+    return kv_get(f"dhan_expiries:{und}", 6 * 3600) or kv_get(f"dhan_expiries:{und}") or []
+
+
+def history_from(und: str) -> str:
+    """First day with option prices: Jan 2022 once the Dhan job has run, else Oct 2024 (Upstox)."""
+    return "2022-01-03" if dhan_expiries(und) else "2024-10-01"
 
 
 def all_expiries(und: str) -> list[str]:
@@ -383,6 +394,8 @@ def _option_contracts(und: str, expiry: str) -> list[dict]:
             master()
         except Exception:  # noqa: BLE001
             v = kv_get(k)
+    if v is None and expiry in set(dhan_expiries(und)):
+        return []  # older expiry from Dhan whose contract list is not saved yet
     if v is None:
         if is_expired(und, expiry):
             rows = api(
@@ -523,6 +536,9 @@ def _store(key: str, candles: list, days: list[str]) -> None:
 
 def _fetch(key: str, d: date, expired: bool, last: date | None) -> None:
     """Fetch 1-min candles for key from day d up to ~4 weeks ahead (cached)."""
+    if "|DHAN:" in key:  # older contracts exist only in R2 (dhan.py); nothing to ask Upstox
+        _store(key, [], [d.isoformat()])
+        return
     today = today_ist()
     end = min(d + timedelta(days=20), today, last or today)
     mark_from = d
@@ -696,9 +712,9 @@ def _trading_days_fetch(und: str, old: list[str] | None) -> list[str]:
     if True:  # noqa: SIM108 (kept for diff clarity)
         key = INDICES[und]["key"]
         today = today_ist()
-        start = date(2024, 9, 1)
+        start = date(2022, 1, 1)  # index 1-min history (Upstox) starts Jan 2022
         days: set[str] = set()
-        if old:  # only refresh the last ~3 weeks
+        if old and old[0] <= "2022-01-03":  # only refresh the last ~3 weeks
             days = {x for x in old if x < (today - timedelta(days=21)).isoformat()}
             start = today - timedelta(days=21)
         s = start
@@ -726,9 +742,9 @@ def daily_candles(und: str) -> list[list]:
         try:
             key = INDICES[und]["key"]
             today = today_ist()
-            start = date(2024, 1, 1)
+            start = date(2021, 6, 1)  # daily history before 2022 for indicator warm-up
             rows: dict[str, list] = {}
-            if old:
+            if old and old[0][0] <= "2021-06-30":
                 start = today - timedelta(days=21)
                 rows = {r[0]: r for r in old if r[0] < start.isoformat()}
             s = start

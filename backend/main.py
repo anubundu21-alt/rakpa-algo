@@ -599,7 +599,8 @@ def meta(request: Request):
 
 @app.get("/api/days")
 def days(index: str = "NIFTY"):
-    return JSONResponse(D.trading_days(index), headers={"Cache-Control": "private, max-age=300"})
+    h = D.history_from(index)
+    return JSONResponse([x for x in D.trading_days(index) if x >= h], headers={"Cache-Control": "private, max-age=300"})
 
 
 class SeriesLeg(Leg):

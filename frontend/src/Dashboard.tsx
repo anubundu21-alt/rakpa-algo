@@ -50,7 +50,7 @@ export default function Dashboard({ go, days }: { go: (p: 'bt' | 'sim') => void;
       <div className="dstats">
         <div className="dstat"><div><label>Sample Strategies</label><b>{CARDS.length}</b></div><span className="dico">{I.layers}</span></div>
         <div className="dstat"><div><label>My Strategies</label><b>{mine == null ? '…' : mine.length}</b></div><span className="dico">{I.history}</span></div>
-        <div className="dstat"><div><label>History From</label><b>01 Oct 2024</b></div><span className="dico">{I.cal}</span></div>
+        <div className="dstat"><div><label>History From</label><b>{fmt(days[0] || '2024-10-01')}</b></div><span className="dico">{I.cal}</span></div>
         <div className="dstat"><div><label>Data Till</label><b>{fmt(last)}</b></div><span className="dico">{I.chart}</span></div>
       </div>
 

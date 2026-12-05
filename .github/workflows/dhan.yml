@@ -1,0 +1,40 @@
+name: Older history (2022 - Sep 2024) from Dhan -> R2
+on:
+  schedule:
+    - cron: "30 20 * * *"        # 02:00 IST daily: continues after Dhan's daily call limit; ~1 min once complete
+  workflow_dispatch: {}          # start it from the Actions tab
+permissions:
+  contents: read
+  actions: write                 # lets an unfinished run start the next one
+concurrency:
+  group: dhan-data
+  cancel-in-progress: false
+jobs:
+  dhan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -r requirements.txt
+      - id: dl
+        run: python -m backend.dhan
+        env:
+          JOB_MINUTES: "320"
+          DHAN_CLIENT_ID: ${{ secrets.DHAN_CLIENT_ID }}
+          DHAN_ACCESS_TOKEN: ${{ secrets.DHAN_ACCESS_TOKEN }}
+          UPSTOX_API_KEY: ${{ secrets.UPSTOX_API_KEY }}
+          UPSTOX_API_SECRET: ${{ secrets.UPSTOX_API_SECRET }}
+          UPSTOX_REDIRECT_URI: ${{ secrets.UPSTOX_REDIRECT_URI }}
+          UPSTOX_PIN: ${{ secrets.UPSTOX_PIN }}
+          UPSTOX_TOTP_SECRET: ${{ secrets.UPSTOX_TOTP_SECRET }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+      - name: Not finished yet - start the next run now
+        if: steps.dl.outputs.more == '1'
+        run: gh workflow run dhan.yml --ref "${GITHUB_REF_NAME}"
+        env:
+          GH_TOKEN: ${{ github.token }}
