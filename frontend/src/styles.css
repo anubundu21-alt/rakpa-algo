@@ -627,3 +627,34 @@ nav.pills a.active { background: #e8f1fd; color: #1d6fd8; }
 .rlbar span { display: block; height: 100%; background: var(--blue); border-radius: 4px; transition: width .3s; }
 .rlpct { margin: 0 0 6px; }
 .rnotice { margin-top: 12px; }
+
+/* ---- QuantMan-style builder: signal popup, cases, leg options ---- */
+.mlist { max-height: 320px; }
+.mlist a.off { color: #9aa3af; cursor: not-allowed; }
+.mlist a.off small { float: right; font-size: 11px; color: #b0b7c3; }
+.modal.sig { width: 880px; }
+.sigbody { padding: 18px 22px; max-height: 60vh; overflow: auto; }
+.sigrow { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid #e6e8ec; border-radius: 4px; background: #fafbfc; }
+.sigrow select, .sigrow input { height: 34px; border: 1px solid #d9dce1; border-radius: 3px; padding: 0 8px; font-size: 13px; background: #fff; }
+.sigop { min-width: 150px; }
+.oppick { display: flex; gap: 6px; flex: 1; min-width: 0; }
+.oppick select { flex: 1; min-width: 0; }
+.oppick input { width: 110px; }
+.sigjoin { display: flex; justify-content: center; gap: 0; margin: 8px 0; }
+.sigjoin button { border: 1px solid #d9dce1; background: #fff; padding: 4px 16px; font-size: 12px; color: #4b5563; }
+.sigjoin button:first-child { border-radius: 3px 0 0 3px; } .sigjoin button:last-child { border-radius: 0 3px 3px 0; border-left: 0; }
+.sigjoin button.on { background: #1d6fd8; border-color: #1d6fd8; color: #fff; }
+.sigbody .center { margin-top: 14px; }
+.qbtn.grey { background: #f3f4f6; color: #374151; border-color: #d9dce1; }
+.sigfoot { display: flex; justify-content: flex-end; gap: 10px; }
+.mdel { border: 1px solid #e5484d; color: #e5484d; background: #fff; padding: 8px 22px; border-radius: 3px; font-size: 13px; }
+.casetabs { align-items: flex-end; gap: 2px; }
+.casetabs button small { font-size: 10.5px; text-transform: uppercase; }
+.casetabs .ctool { border: 0; background: none; color: #6b7280; padding: 8px 8px; }
+.casetabs .ctool.add { color: #1d6fd8; font-weight: 600; }
+.qmorewrap { position: relative; }
+.qmenu { position: absolute; right: 0; top: 100%; z-index: 6; background: #fff; border: 1px solid #d3d8e0; border-radius: 4px; padding: 10px 14px; box-shadow: 0 8px 18px rgba(16,24,40,.12); display: grid; gap: 8px; white-space: nowrap; }
+.vu { display: flex; gap: 4px; align-items: center; }
+.vu select, .unitsel { height: 30px; border: 1px solid #d9dce1; border-radius: 3px; font-size: 12px; padding: 0 4px; background: #fff; }
+.trow .unitsel { height: 34px; border-radius: 3px 0 0 3px; background: #f3f4f6; min-width: 72px; }
+.legfoot { display: flex; align-items: center; margin-top: 10px; }

@@ -3,22 +3,27 @@ import DateRange from './DateRange'
 import RunReport, { RunPage, useResultView } from './RunReport'
 import { inr } from './lib'
 import Positional, { BATMAN, BATMAN_DAILY, BATMAN_MONTHLY, type PosStrategy } from './Positional'
+import { CATALOG, DEF_BY_ID, SHORTNAME, type IndDef } from './indcat'
 
 // ---------------------------------------------------------------- strategy model
-type Operand = { type: string; field?: string; period?: number; mult?: number; level?: string; value?: number; tf?: number; chart?: string; ref?: string }
-// a named indicator from the "Add Indicator" popup; conditions refer to it by name (ref)
-export type Ind = { name: string; type: string; period?: number; mult?: number; field?: string; level?: string; interval: string; chart: 'candle' | 'heikin' }
-type Cond = { lhs: Operand; op: string; rhs: Operand }
-type Pair = { long: Cond; short: Cond }
+type Operand = { type: string; ref?: string; out?: string; tf?: number; chart?: string; value?: number; field?: string; period?: number; mult?: number; level?: string; [k: string]: any }
+// a named indicator from the "Add Indicator" popup; conditions refer to it by name (ref) and pick an output line (out)
+export type Ind = { name: string; type: string; interval: string; chart: 'candle' | 'heikin'; [k: string]: any }
+type Cond = { lhs: Operand; op: string; rhs: Operand; join?: 'AND' | 'OR' }
+type Pair = { long: Cond; short: Cond } // old format (still read)
 type Inst = 'CE' | 'PE' | 'FUT'
+type Unit = 'pct' | 'rs' | 'pts' | 'spot_pct' | 'spot_pts'
 type LegCfg = {
-  side: 'BUY' | 'SELL'; lots: number; optLong: Inst; optShort: Inst; opt: Inst
+  side: 'BUY' | 'SELL'; lots: number; opt: Inst; optLong?: Inst; optShort?: Inst
   expiry: string; strike: { mode: string; value: number }; sl: number; tp: number
+  slType?: Unit; tpType?: Unit; trail?: { x: number; y: number } | null; reType?: '' | 'reentry' | 'reexecute'; reCount?: number
 }
+type Case = { entry: Cond[]; exit: Cond[]; useExit: boolean; legs: LegCfg[]; moveToCost?: boolean; dir?: 'long' | 'short' }
 export type Strategy = {
   name: string; index: string; type: 'indicator' | 'time' | 'positional'; interval: string; chart: string; folder?: string
   startTime: string; squareOff: string; noTradeAfter: string; days: string[]; transaction: string
   join: 'AND' | 'OR'; entry: Pair[]; useExit: boolean; exit: Pair[]; legs: LegCfg[]
+  cases?: Case[]; features?: { trail?: boolean; reentry?: boolean; reexecute?: boolean }; reTiming?: 'next' | 'immediate' | 'delay'; reDelay?: number
   maxTrades: number; dayProfit: number; dayLoss: number; reenter?: boolean
   trendStop?: { on: boolean; atrPeriod: number; atrMult: number; trailDays: number; carry: boolean }
   sizing?: { mode: 'fixed' | 'risk'; capital: number; riskPct: number }
@@ -30,6 +35,8 @@ export type Strategy = {
 const close: Operand = { type: 'candle', field: 'close' }
 const st73: Operand = { type: 'supertrend', period: 7, mult: 3 }
 const newLeg = (): LegCfg => ({ side: 'SELL', lots: 1, optLong: 'PE', optShort: 'CE', opt: 'CE', expiry: 'WEEKLY', strike: { mode: 'ATM_PT', value: 0 }, sl: 0, tp: 0 })
+const freshLeg = (): LegCfg => ({ side: 'BUY', lots: 1, opt: 'CE', expiry: 'WEEKLY', strike: { mode: 'OTM_STEPS', value: 0 }, sl: 0, tp: 0, slType: 'pct', tpType: 'pct' })
+const newCase = (): Case => ({ entry: [], exit: [], useExit: false, legs: [freshLeg()] })
 const DEFAULT: Strategy = {
   name: 'Supertrend Pivot Strategy', index: 'NIFTY', type: 'indicator', interval: '5m', chart: 'candle',
   startTime: '09:16', squareOff: '15:10', noTradeAfter: '14:59', days: ['MON', 'TUE', 'WED', 'THU', 'FRI'], transaction: 'both',
@@ -47,14 +54,14 @@ const SZ_FIXED = { mode: 'fixed' as const, capital: 500000, riskPct: 2 }
 const BLANK: Strategy = {
   name: '', index: 'NIFTY', type: 'indicator', interval: '5m', chart: 'candle',
   startTime: '09:16', squareOff: '15:15', noTradeAfter: '15:00', days: ['MON', 'TUE', 'WED', 'THU', 'FRI'], transaction: 'both',
-  join: 'AND', entry: [], useExit: false, exit: [], legs: [newLeg()], maxTrades: 3, dayProfit: 0, dayLoss: 0,
+  join: 'AND', entry: [], useExit: false, exit: [], legs: [], cases: [newCase()], maxTrades: 3, dayProfit: 0, dayLoss: 0,
   trendStop: TS_OFF, sizing: SZ_FIXED,
 }
 // Turtle breakout, adapted to NSE (IST): daily 20-day high breakout, long only, stop = tighter of 2xATR(20) and 10-day low,
 // flat at 15:15 every day (MIS) and re-entered at 09:16 next day while NIFTY/BANKNIFTY is still above the stop.
 // Traded by BUYING the ATM call of the nearest expiry (a fresh ATM strike is picked at every entry).
 const TURTLE: Strategy = {
-  ...BLANK, name: 'Turtle Breakout (20-day high)', interval: '1m', transaction: 'long',
+  ...BLANK, cases: undefined, name: 'Turtle Breakout (20-day high)', interval: '1m', transaction: 'long',
   entry: [{
     long: { lhs: { type: 'candle', field: 'close' }, op: 'crosses_above', rhs: { type: 'dhigh', period: 20 } },
     short: { lhs: { type: 'candle', field: 'close' }, op: 'crosses_below', rhs: { type: 'dlow', period: 20 } },
@@ -67,75 +74,88 @@ const TEMPLATES: [string, Strategy][] = [['Supertrend + Pivot (intraday options)
   ['Batman – hold until 4% target / stop, re-enter', BATMAN as unknown as Strategy],
   ['Batman – new trade every day (intraday)', BATMAN_DAILY as unknown as Strategy],
   ['Batman – one per month, hold to expiry', BATMAN_MONTHLY as unknown as Strategy]]
-const INDICATORS: Record<string, string> = { candle: 'Candle', number: 'Number', supertrend: 'SuperTrend', ema: 'EMA', sma: 'SMA', rsi: 'RSI', pivot: 'Pivot Point', dhigh: 'N-day high (daily)', dlow: 'N-day low (daily)' }
 const PIV_LEVELS = ['PP', 'R1', 'R2', 'R3', 'S1', 'S2', 'S3', 'PDH', 'PDL', 'PDC']
-const OPS: Record<string, string> = { above: 'Higher than', below: 'Less than', crosses_above: 'Crosses Above', crosses_below: 'Crosses Below' }
+const OPS: Record<string, string> = { equal: 'Equal To', above: 'Is Above', below: 'Is Below', crosses_above: 'Crosses Above', crosses_below: 'Crosses Below', gte: 'Equal Or Above', lte: 'Equal Or Below' }
 const INTERVALS = ['1m', '3m', '5m', '10m', '15m', '30m', '1h']
 const DAYS = ['MON', 'TUE', 'WED', 'THU', 'FRI']
+const UNITS: [Unit, string][] = [['pct', '%'], ['rs', '₹'], ['pts', 'Pts'], ['spot_pct', 'Spot %'], ['spot_pts', 'Spot Pts']]
 const clone = <T,>(x: T): T => JSON.parse(JSON.stringify(x))
 
 const TF: Record<string, number> = { '1m': 1, '3m': 3, '5m': 5, '10m': 10, '15m': 15, '30m': 30, '1h': 60 }
 const ivLabel = (v: string) => (v === '1h' ? '1 hour' : v === '1m' ? '1 minute' : v.replace('m', ' minutes'))
-const toOperand = (i: Ind): Operand => {
-  const o: Operand = { ...defaults(i.type), ref: i.name }
-  if (o.period != null && i.period) o.period = i.period
-  if (o.mult != null && i.mult) o.mult = i.mult
-  if (o.field != null && i.field) o.field = i.field
-  if (i.type === 'pivot') o.level = i.level || 'PP'
-  if (!['pivot', 'dhigh', 'dlow', 'number'].includes(i.type)) { o.tf = TF[i.interval] || 0; o.chart = i.chart }
+const isDaily = (t: string) => !!DEF_BY_ID[t]?.daily
+const toOperand = (i: Ind, out?: string): Operand => {
+  const d = DEF_BY_ID[i.type]
+  const o: Operand = { type: i.type, ref: i.name }
+  for (const p of d?.params || []) o[p.k] = i[p.k] ?? p.def
+  if (d?.outs) o.out = out && d.outs.some(([k]) => k === out) ? out : d.outs[0][0]
+  if (!isDaily(i.type)) { o.tf = TF[i.interval] || 0; o.chart = i.chart }
   return o
 }
 const IndCtx = createContext<Ind[]>([])
 
-function defaults(type: string): Operand {
-  switch (type) {
-    case 'candle': return { type, field: 'close' }
-    case 'number': return { type, value: 0 }
-    case 'supertrend': return { type, period: 7, mult: 3 }
-    case 'pivot': return { type, level: 'PP' }
-    case 'rsi': return { type, period: 14 }
-    case 'dhigh': case 'dlow': return { type, period: 20 }
-    default: return { type, period: 20, field: 'close' }
-  }
-}
+// old (built-in) operands that conditions written before named indicators may still use
 function caption(o: Operand) {
   switch (o.type) {
-    case 'candle': return `Candle price (${o.field})`
-    case 'number': return `Value ${o.value}`
-    case 'supertrend': return `SuperTrend period ${o.period} · multiplier ${o.mult}`
-    case 'pivot': return `Previous-day pivot (${o.level})`
-    case 'rsi': return `RSI period ${o.period}`
-    case 'dhigh': return `Highest high of the last ${o.period} completed days`
-    case 'dlow': return `Lowest low of the last ${o.period} completed days`
-    default: return `${o.type.toUpperCase()} period ${o.period} on ${o.field}`
+    case 'candle': return `Current ${o.field || 'close'}`
+    case 'number': return `${o.value}`
+    case 'supertrend': return `SuperTrend(${o.period}, ${o.mult})`
+    case 'pivot': return `Pivot ${o.level}`
+    case 'rsi': return `RSI(${o.period})`
+    case 'dhigh': return `${o.period}-day high`
+    case 'dlow': return `${o.period}-day low`
+    case 'time': return 'Time Of Day'
+    case 'dow': return 'Day Of Week'
+    case 'dte': return 'Days To Expire'
+    default: return `${(DEF_BY_ID[o.type]?.label || o.type).split(' (')[0]}${o.period ? `(${o.period})` : ''}`
   }
 }
+const outLabel = (o: Operand) => { const d = DEF_BY_ID[o.type]; return d?.outs && o.out ? (d.outs.find(([k]) => k === o.out) || ['', o.out])[1] : '' }
+const opndText = (o: Operand) => (o.ref ? `${o.ref}${outLabel(o) ? '.' + outLabel(o) : ''}` : caption(o))
+const DOW = ['', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday']
+const hhmm = (v: number) => `${String(Math.floor(v / 100)).padStart(2, '0')}:${String(v % 100).padStart(2, '0')}`
+const valText = (o: Operand, other: Operand) => (o.type === 'number' && other.type === 'time' ? hhmm(o.value || 0) : o.type === 'number' && other.type === 'dow' ? DOW[o.value || 0] || String(o.value) : opndText(o))
+const condsText = (cs: Cond[]) => cs.map((c, i) => `${i ? ` ${c.join || 'AND'} ` : ''}${valText(c.lhs, c.rhs)} ${OPS[c.op] || c.op} ${valText(c.rhs, c.lhs)}`).join('')
 
-const IND_TYPES: [string, string][] = [['ema', 'exponentialMovingAverage'], ['sma', 'simpleMovingAverage'], ['rsi', 'relativeStrengthIndex'], ['supertrend', 'superTrend'],
-  ['candle', 'candle'], ['pivot', 'pivotPoint (previous day)'], ['dhigh', 'highestHigh (N completed days)'], ['dlow', 'lowestLow (N completed days)']]
-const SHORT: Record<string, string> = { ema: 'ema', sma: 'sma', rsi: 'rsi', supertrend: 'supertrend', candle: 'candle', pivot: 'pivot', dhigh: 'dayhigh', dlow: 'daylow' }
-const daily = (t: string) => ['pivot', 'dhigh', 'dlow'].includes(t)
-function indText(i: Ind) {
-  const base = i.type === 'pivot' ? `Pivot ${i.level || 'PP'}` : i.type === 'supertrend' ? `SuperTrend(${i.period}, ${i.mult})`
-    : i.type === 'candle' ? `Candle ${i.field}` : i.type === 'dhigh' ? `${i.period}-day high` : i.type === 'dlow' ? `${i.period}-day low`
-      : `${i.type.toUpperCase()}(${i.period}${i.type !== 'rsi' ? `, ${i.field}` : ''})`
-  return daily(i.type) ? `${base} · daily` : `${base} · ${ivLabel(i.interval)} · ${i.chart === 'heikin' ? 'Heikin Ashi' : 'Candle'}`
+// old long/short pairs + optLong/optShort legs -> case "long" + case "short" (what the engine also does)
+function withCases(s: Strategy): Strategy {
+  if (s.type === 'positional' || s.cases?.length) return s
+  if (s.type === 'time') return { ...s, cases: [{ entry: [], exit: [], useExit: false, legs: s.legs.map((l) => ({ ...l, opt: l.opt || 'CE' })) }] }
+  const sides = (['long', 'short'] as const).filter((sd) => s.transaction === 'both' || s.transaction === sd)
+  return {
+    ...s,
+    cases: sides.map((sd) => ({
+      dir: sd,
+      entry: s.entry.map((p) => ({ ...clone(p[sd]), join: s.join })),
+      exit: s.useExit ? s.exit.map((p) => ({ ...clone(p[sd]), join: s.join })) : [], useExit: s.useExit && s.exit.length > 0,
+      legs: s.legs.map((l) => {
+        const o = (sd === 'long' ? l.optLong : l.optShort) || (sd === 'long' ? 'PE' : 'CE')
+        return { ...l, opt: o, ...(o === 'FUT' ? { side: sd === 'long' ? 'BUY' as const : 'SELL' as const } : {}) }
+      }),
+    })),
+  }
 }
 
 function IndicatorModal({ init, names, interval, onSave, onClose }: { init: Ind | null; names: string[]; interval: string; onSave: (i: Ind) => void; onClose: () => void }) {
-  const [i, setI] = useState<Ind>(init || { name: 'ema', type: 'ema', period: 9, field: 'close', interval, chart: 'candle' })
-  const [q, setQ] = useState(init ? (IND_TYPES.find(([k]) => k === init.type) || ['', ''])[1] : 'exponentialMovingAverage')
-  const [list, setList] = useState(false)
+  const [i, setI] = useState<Ind>(init || { name: '', type: '', interval, chart: 'candle' })
+  const [q, setQ] = useState(init ? (DEF_BY_ID[init.type]?.label || init.type) : '')
+  const [list, setList] = useState(!init)
+  const def = DEF_BY_ID[i.type]
   const up = (p: Partial<Ind>) => setI((x) => ({ ...x, ...p }))
-  const pickType = (t: string) => {
-    const d = defaults(t)
-    const auto = !init && Object.values(SHORT).includes(i.name.replace(/\d+$/, ''))
-    up({ type: t, period: d.period, mult: d.mult, field: d.field, level: d.level, ...(auto ? { name: SHORT[t] } : {}) })
-    setQ((IND_TYPES.find(([k]) => k === t) || ['', t])[1]); setList(false)
+  const pickType = (d: IndDef) => {
+    const ps: Record<string, any> = {}
+    for (const p of d.params) ps[p.k] = p.def
+    let nm = i.name
+    if (!init && (!nm || names.includes(nm) || CATALOG.some((c) => SHORTNAME(c.id) === nm.replace(/\d+$/, '')))) {
+      const base = SHORTNAME(d.id); let k = 1; nm = base
+      while (names.includes(nm)) nm = base + ++k
+    }
+    setI({ name: nm, type: d.id, interval: i.interval, chart: i.chart, ...ps })
+    setQ(d.label); setList(false)
   }
   const dup = names.includes(i.name.trim()) && i.name.trim() !== init?.name
-  const bad = !i.name.trim() || dup || /\s/.test(i.name.trim())
-  const found = IND_TYPES.filter(([, l]) => l.toLowerCase().includes(q.toLowerCase()))
+  const bad = !def || !i.name.trim() || dup || /\s/.test(i.name.trim())
+  const found = CATALOG.filter((d) => d.label.toLowerCase().includes(q.toLowerCase()) || d.id.includes(q.toLowerCase()))
   return (
     <div className="modalbg" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="modal">
@@ -145,32 +165,40 @@ function IndicatorModal({ init, names, interval, onSave, onClose }: { init: Ind 
             <label>Indicator Type
               <div className="msearch">
                 <span>⌕</span>
-                <input value={q} onFocus={() => setList(true)} onChange={(e) => { setQ(e.target.value); setList(true) }} />
+                <input value={q} placeholder="Select an option..." onFocus={() => setList(true)} onChange={(e) => { setQ(e.target.value); setList(true) }} />
                 {q && <button onClick={() => { setQ(''); setList(true) }}>✕</button>}
-                {list && <div className="mlist">{found.length ? found.map(([k, l]) => <a key={k} className={i.type === k ? 'on' : ''} onMouseDown={() => pickType(k)}>{l}</a>) : <span>No match</span>}</div>}
+                {list && <div className="mlist">{found.length ? found.map((d) => d.off
+                  ? <a key={d.label} className="off" title={d.off}>{d.label}<small>{d.off}</small></a>
+                  : <a key={d.label} className={i.type === d.id ? 'on' : ''} onMouseDown={() => pickType(d)}>{d.label}</a>) : <span>No match</span>}</div>}
               </div>
             </label>
-            {!daily(i.type) && <>
+            {def && !def.daily && <>
               <label>Chart Type
                 <div className="mpills">{([['candle', 'Candle'], ['heikin', 'Heikin Ashi']] as const).map(([k, l]) => <button key={k} className={i.chart === k ? 'on' : ''} onClick={() => up({ chart: k })}>{l}</button>)}
-                  <button disabled title="Index has no open interest">Open Interest</button><button disabled title="Index has no volume">Volume</button></div>
+                  <button disabled title="The index has no open interest">Open Interest</button><button disabled title="The index has no volume">Volume</button></div>
               </label>
               <label>Candle Interval
                 <select value={i.interval} onChange={(e) => up({ interval: e.target.value })}>{INTERVALS.map((v) => <option key={v} value={v}>{ivLabel(v)}</option>)}</select>
               </label>
               {TF[i.interval] < TF[interval] && <p className="mnote">Shorter than the strategy's {ivLabel(interval)} candles, so it is read on {ivLabel(interval)} candles.</p>}
             </>}
-            {daily(i.type) && <p className="mnote">Daily level from completed days only (no look-ahead).</p>}
+            {def?.daily && <p className="mnote">Daily level from completed days only (no look-ahead).</p>}
+            {def?.pattern && <p className="mnote">Pattern: value is 1 on a candle that forms it, else 0. Use “Equal To 1” in a condition.</p>}
+            {def?.outs && <p className="mnote">Lines: {def.outs.map(([, l]) => l).join(', ')} — pick the line in the Entry / Exit condition.</p>}
           </div>
           <div className="mcol">
             <label>Name
               <div className="mname"><span>✎</span><input value={i.name} onChange={(e) => up({ name: e.target.value.replace(/\s/g, '') })} /></div>
               {dup && <small className="neg">An indicator with this name already exists</small>}
             </label>
-            {i.period != null && <label>Period<input type="number" min={1} value={i.period} onChange={(e) => up({ period: Math.max(1, +e.target.value) })} /></label>}
-            {i.mult != null && <label>Multiplier<input type="number" min={0.5} step={0.5} value={i.mult} onChange={(e) => up({ mult: +e.target.value })} /></label>}
-            {i.field != null && i.type !== 'rsi' && <label>Field<select value={i.field} onChange={(e) => up({ field: e.target.value })}>{['close', 'open', 'high', 'low'].map((f) => <option key={f}>{f}</option>)}</select></label>}
-            {i.type === 'pivot' && <label>Level<select value={i.level} onChange={(e) => up({ level: e.target.value })}>{PIV_LEVELS.map((l) => <option key={l}>{l}</option>)}</select></label>}
+            {def?.params.map((p) => (
+              <label key={p.k}>{p.label}
+                {p.kind === 'field' ? <select value={i[p.k] ?? p.def} onChange={(e) => up({ [p.k]: e.target.value })}>{['close', 'open', 'high', 'low', 'hl2', 'hlc3', 'ohlc4'].map((f) => <option key={f}>{f}</option>)}</select>
+                  : p.kind === 'level' ? <select value={i[p.k] ?? p.def} onChange={(e) => up({ [p.k]: e.target.value })}>{PIV_LEVELS.map((l) => <option key={l}>{l}</option>)}</select>
+                    : p.kind === 'time' ? <input type="time" value={i[p.k] ?? p.def} onChange={(e) => up({ [p.k]: e.target.value })} />
+                      : <input type="number" min={p.kind === 'int' ? 1 : 0} step={p.kind === 'int' ? 1 : 0.01} value={i[p.k] ?? p.def} onChange={(e) => up({ [p.k]: p.kind === 'int' ? Math.max(1, Math.round(+e.target.value)) : +e.target.value })} />}
+              </label>
+            ))}
           </div>
         </div>
         <div className="mfoot"><button className="msave" disabled={bad} onClick={() => onSave({ ...i, name: i.name.trim() })}>Save</button></div>
@@ -179,125 +207,64 @@ function IndicatorModal({ init, names, interval, onSave, onClose }: { init: Ind 
   )
 }
 
-// ---------------------------------------------------------------- small editors
-function OperandEdit({ v, onChange }: { v: Operand; onChange: (o: Operand) => void }) {
+// ---------------------------------------------------------------- signal (Entry When / Exit When) editor
+function OpPick({ v, other, onChange }: { v: Operand; other?: Operand; onChange: (o: Operand) => void }) {
   const mine = useContext(IndCtx)
-  const ref = v.ref && mine.find((i) => i.name === v.ref)
-  if (ref) {
-    return (
-      <div className="opnd">
-        <div className="row">
-          <select value={`ref:${ref.name}`} onChange={(e) => { const x = e.target.value; const m = mine.find((i) => `ref:${i.name}` === x); onChange(m ? toOperand(m) : defaults(x)) }}>
-            <optgroup label="My indicators">{mine.map((i) => <option key={i.name} value={`ref:${i.name}`}>{i.name}</option>)}</optgroup>
-            <optgroup label="Built-in">{Object.entries(INDICATORS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</optgroup>
-          </select>
-        </div>
-        <small>{indText(ref)}</small>
-      </div>
-    )
+  const key = v.ref ? `ref:${v.ref}:${v.out || ''}` : v.type === 'candle' ? `cur:${v.field || 'close'}` : ['time', 'dow', 'dte', 'number'].includes(v.type) ? v.type : 'keep'
+  const pick = (k: string) => {
+    if (k.startsWith('cur:')) return onChange({ type: 'candle', field: k.slice(4) })
+    if (k.startsWith('ref:')) { const [, nm, out] = k.split(':'); const m = mine.find((x) => x.name === nm); if (m) onChange(toOperand(m, out)); return }
+    if (k === 'number') return onChange({ type: 'number', value: other?.type === 'time' ? 915 : other?.type === 'dow' ? 1 : DEF_BY_ID[other?.type || '']?.pattern ? 1 : 0 })
+    if (k !== 'keep') onChange({ type: k })
   }
   return (
-    <div className="opnd">
-      <div className="row">
-        <select value={v.type} onChange={(e) => { const x = e.target.value; const m = mine.find((i) => `ref:${i.name}` === x); onChange(m ? toOperand(m) : defaults(x)) }}>
-          {mine.length > 0 && <optgroup label="My indicators">{mine.map((i) => <option key={i.name} value={`ref:${i.name}`}>{i.name}</option>)}</optgroup>}
-          <optgroup label="Built-in">{Object.entries(INDICATORS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</optgroup>
-        </select>
-        {(v.type === 'candle' || v.type === 'ema' || v.type === 'sma') && (
-          <select value={v.field} onChange={(e) => onChange({ ...v, field: e.target.value })}>
-            {['close', 'open', 'high', 'low'].map((f) => <option key={f}>{f}</option>)}
-          </select>
-        )}
-        {v.period != null && <input type="number" min={1} title="Period" value={v.period} onChange={(e) => onChange({ ...v, period: +e.target.value })} />}
-        {v.mult != null && <input type="number" step={0.5} min={0.5} title="Multiplier" value={v.mult} onChange={(e) => onChange({ ...v, mult: +e.target.value })} />}
-        {v.type === 'pivot' && (
-          <select value={v.level} onChange={(e) => onChange({ ...v, level: e.target.value })}>
-            {['PP', 'R1', 'R2', 'R3', 'S1', 'S2', 'S3', 'PDH', 'PDL', 'PDC'].map((l) => <option key={l}>{l}</option>)}
-          </select>
-        )}
-        {v.type === 'number' && <input type="number" value={v.value} onChange={(e) => onChange({ ...v, value: +e.target.value })} />}
-      </div>
-      <small>{caption(v)}</small>
+    <div className="oppick">
+      <select value={key} onChange={(e) => pick(e.target.value)}>
+        {key === 'keep' && <option value="keep">{caption(v)}</option>}
+        <optgroup label="Current candle">{['close', 'open', 'high', 'low'].map((f) => <option key={f} value={`cur:${f}`}>Current {f[0].toUpperCase() + f.slice(1)}</option>)}</optgroup>
+        <optgroup label="Time"><option value="time">Time Of Day</option><option value="dow">Day Of Week</option><option value="dte">Days To Expire</option></optgroup>
+        {mine.length > 0 && <optgroup label="My indicators">{mine.flatMap((i) => {
+          const d = DEF_BY_ID[i.type]
+          return d?.outs ? d.outs.map(([k, l]) => <option key={i.name + k} value={`ref:${i.name}:${k}`}>{i.name}.{l}</option>) : [<option key={i.name} value={`ref:${i.name}:`}>{i.name}</option>]
+        })}</optgroup>}
+        <optgroup label="Value"><option value="number">Number</option></optgroup>
+      </select>
+      {v.type === 'number' && (other?.type === 'time'
+        ? <input type="time" value={hhmm(v.value || 0)} onChange={(e) => onChange({ ...v, value: +e.target.value.replace(':', '') })} />
+        : other?.type === 'dow' ? <select value={v.value} onChange={(e) => onChange({ ...v, value: +e.target.value })}>{DOW.slice(1).map((d, i) => <option key={d} value={i + 1}>{d}</option>)}</select>
+          : <input type="number" value={v.value ?? 0} onChange={(e) => onChange({ ...v, value: +e.target.value })} />)}
     </div>
   )
 }
 
-function CondEdit({ label, color, c, onChange }: { label: string; color: string; c: Cond; onChange: (c: Cond) => void }) {
+function SignalModal({ title, init, onSave, onClose }: { title: string; init: Cond[]; onSave: (c: Cond[]) => void; onClose: () => void }) {
+  const mine = useContext(IndCtx)
+  const [cs, setCs] = useState<Cond[]>(clone(init))
+  const first = mine[0] ? toOperand(mine[0]) : { type: 'number', value: 0 }
+  const add = () => setCs([...cs, { lhs: { type: 'candle', field: 'close' }, op: 'crosses_above', rhs: first, join: 'AND' }])
+  const set = (i: number, c: Partial<Cond>) => setCs(cs.map((x, j) => (j === i ? { ...x, ...c } : x)))
   return (
-    <div className="cond">
-      <div className={`clabel ${color}`}>{label}</div>
-      <div className="cgrid">
-        <OperandEdit v={c.lhs} onChange={(lhs) => onChange({ ...c, lhs })} />
-        <select className="opsel" value={c.op} onChange={(e) => onChange({ ...c, op: e.target.value })}>
-          {Object.entries(OPS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
-        </select>
-        <OperandEdit v={c.rhs} onChange={(rhs) => onChange({ ...c, rhs })} />
-      </div>
-    </div>
-  )
-}
-
-function PairsEdit({ pairs, set, join, setJoin, entryWord }: { pairs: Pair[]; set: (p: Pair[]) => void; join?: string; setJoin?: (j: any) => void; entryWord: string }) {
-  return (
-    <div className="pairs">
-      {pairs.map((p, i) => (
-        <div key={i}>
-          {i > 0 && setJoin && (
-            <div className="join">
-              {(['AND', 'OR'] as const).map((j) => <button key={j} className={join === j ? 'on' : ''} onClick={() => setJoin(j)}>{j}</button>)}
+    <div className="modalbg" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="modal sig">
+        <div className="mhead"><h3>{title}</h3><button className="mclose" onClick={onClose}>✕</button></div>
+        <div className="sigbody">
+          {!cs.length && <p className="muted small">No condition yet. Add one, e.g. “Current Close Crosses Above ema”.</p>}
+          {cs.map((c, i) => (
+            <div key={i}>
+              {i > 0 && <div className="sigjoin">{(['AND', 'OR'] as const).map((j) => <button key={j} className={(c.join || 'AND') === j ? 'on' : ''} onClick={() => set(i, { join: j })}>{j}</button>)}</div>}
+              <div className="sigrow">
+                <OpPick v={c.lhs} other={c.rhs} onChange={(lhs) => set(i, { lhs })} />
+                <select className="sigop" value={c.op} onChange={(e) => set(i, { op: e.target.value })}>{Object.entries(OPS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
+                <OpPick v={c.rhs} other={c.lhs} onChange={(rhs) => set(i, { rhs })} />
+                <button className="ico del" title="Remove" onClick={() => setCs(cs.filter((_, j) => j !== i))}>🗑</button>
+              </div>
             </div>
-          )}
-          <CondEdit label={`Long ${entryWord}`} color="pos" c={p.long} onChange={(c) => set(pairs.map((x, j) => (j === i ? { ...x, long: c } : x)))} />
-          <CondEdit label={`Short ${entryWord}`} color="neg" c={p.short} onChange={(c) => set(pairs.map((x, j) => (j === i ? { ...x, short: c } : x)))} />
-          <div className="right"><button className="ghost del" onClick={() => set(pairs.filter((_, j) => j !== i))}>🗑 Remove pair</button></div>
+          ))}
+          <div className="center"><button className="qbtn grey" onClick={add}>Add Condition</button></div>
+          {!mine.length && <p className="muted small center">Tip: add indicators first (⊞ Add Indicator) — they appear here under “My indicators”.</p>}
         </div>
-      ))}
-      <button className="btn blue-solid small" onClick={() => set([...pairs, { long: { lhs: clone(close), op: 'above', rhs: clone(st73) }, short: { lhs: clone(close), op: 'below', rhs: clone(st73) } }])}>
-        + Add {entryWord.toLowerCase()} condition pair
-      </button>
-    </div>
-  )
-}
-
-function LegEdit({ l, i, type, set, remove, copy }: { l: LegCfg; i: number; type: string; set: (l: LegCfg) => void; remove: () => void; copy: () => void }) {
-  const opts = (k: 'optLong' | 'optShort' | 'opt') => (
-    <select value={l[k]} onChange={(e) => set({ ...l, [k]: e.target.value } as LegCfg)}><option value="CE">CE (call)</option><option value="PE">PE (put)</option><option value="FUT">FUT (futures)</option></select>
-  )
-  const crit = l.strike.mode
-  const fut = type === 'time' ? l.opt === 'FUT' : l.optLong === 'FUT' && l.optShort === 'FUT'
-  return (
-    <div className="leg">
-      <div className="leghead">
-        <b>Leg {i + 1}</b> <span className={l.side === 'SELL' ? 'neg' : 'pos'}>{l.side} {type === 'time' ? l.opt : `${l.optLong}/${l.optShort}`}</span>
-        {fut ? <span className="muted"> · {l.lots} lot · nearest monthly future · long = BUY, short = SELL</span> : <span className="muted"> · {l.lots} lot · {l.expiry.toLowerCase().replace('_', ' ')} · {crit === 'ATM_PT' ? `ATM${l.strike.value ? (l.strike.value > 0 ? '+' : '') + l.strike.value : ''}` : crit === 'OTM_STEPS' ? `${l.strike.value} strikes OTM` : `premium ≈ ₹${l.strike.value}`} · SL {l.sl}% · TP {l.tp}%</span>}
+        <div className="mfoot sigfoot"><button className="mdel" onClick={() => setCs([])}>Delete</button><button className="msave" onClick={() => onSave(cs)}>Save</button></div>
       </div>
-      <div className="lgrid">
-        {type === 'time'
-          ? <label>Option type{opts('opt')}</label>
-          : <><label className="pos">When Long condition{opts('optLong')}</label><label className="neg">When Short condition{opts('optShort')}</label></>}
-        <label>Lots<input type="number" min={1} value={l.lots} onChange={(e) => set({ ...l, lots: Math.max(1, +e.target.value) })} /></label>
-        {!fut && <><label>Position
-          <div className="seg">
-            {(['BUY', 'SELL'] as const).map((s) => <button key={s} className={l.side === s ? (s === 'BUY' ? 'onb' : 'ons') : ''} onClick={() => set({ ...l, side: s })}>{s}</button>)}
-          </div>
-        </label>
-        <label>Expiry
-          <select value={l.expiry} onChange={(e) => set({ ...l, expiry: e.target.value })}>
-            <option value="WEEKLY">Weekly (nearest)</option><option value="NEXT_WEEKLY">Next weekly</option><option value="MONTHLY">Monthly</option>
-          </select>
-        </label>
-        <label>Strike criteria
-          <select value={crit} onChange={(e) => set({ ...l, strike: { mode: e.target.value, value: e.target.value === 'PREMIUM' ? 100 : 0 } })}>
-            <option value="ATM_PT">ATM ± points</option><option value="OTM_STEPS">Strikes OTM (− = ITM)</option><option value="PREMIUM">Premium closest to ₹</option>
-          </select>
-        </label>
-        <label>{crit === 'ATM_PT' ? 'Points from ATM' : crit === 'OTM_STEPS' ? 'Strikes' : 'Premium ₹'}
-          <input type="number" step={crit === 'ATM_PT' ? 50 : 1} value={l.strike.value} onChange={(e) => set({ ...l, strike: { ...l.strike, value: +e.target.value } })} />
-        </label></>}
-        <label>SL % (0 = off)<input type="number" min={0} value={l.sl} onChange={(e) => set({ ...l, sl: +e.target.value })} /></label>
-        <label>TP % (0 = off)<input type="number" min={0} value={l.tp} onChange={(e) => set({ ...l, tp: +e.target.value })} /></label>
-      </div>
-      <div className="right"><button className="ghost" title="Duplicate" onClick={copy}>⧉</button><button className="ghost del" title="Delete" onClick={remove}>🗑</button></div>
     </div>
   )
 }
@@ -324,10 +291,10 @@ export default function Backtest() {
       const nf = localStorage.getItem('algosim.bt.new') // "Create new strategy" in a My Strategies folder
       if (nf != null) { localStorage.removeItem('algosim.bt.open'); localStorage.removeItem('algosim.bt.new'); return { ...clone(BLANK), folder: nf || 'Default' } }
       const want = localStorage.getItem('algosim.bt.open') // a sample strategy opened from the dashboard
-      if (want) { localStorage.removeItem('algosim.bt.open'); const t = TEMPLATES.find(([l]) => l === want); if (t) return clone(t[1]) }
+      if (want) { localStorage.removeItem('algosim.bt.open'); const t = TEMPLATES.find(([l]) => l === want); if (t) return withCases(clone(t[1])) }
       const d = localStorage.getItem('algosim.bt.draft'); const j = d ? JSON.parse(d) : null
-      return j ? (j.type === 'positional' ? j : { ...clone(DEFAULT), ...j }) : clone(DEFAULT)
-    } catch { return clone(DEFAULT) }
+      return withCases(j ? (j.type === 'positional' ? j : { ...clone(DEFAULT), ...j }) : clone(DEFAULT))
+    } catch { return withCases(clone(DEFAULT)) }
   })
   const [saved, setSaved] = useState<Strategy[]>([])
   const [from, setFrom] = useState('2026-11-01')
@@ -344,8 +311,9 @@ export default function Backtest() {
   useEffect(() => { try { localStorage.setItem('algosim.bt.draft', JSON.stringify(s)) } catch { /* ignore */ } }, [s])
   const [markers, setMarkers] = useState<any[]>([]) // empty folders (kept in the same saved list)
   const [adv, setAdv] = useState(false)
-  const [editEntry, setEditEntry] = useState(false)
-  const [editExit, setEditExit] = useState(false)
+  const [sig, setSig] = useState<'entry' | 'exit' | null>(null)
+  const [caseIx, setCaseIx] = useState(0)
+  const [more, setMore] = useState(false)
   const [msg, setMsg] = useState('')
   const [indModal, setIndModal] = useState<Ind | 'new' | null>(null)
   useEffect(() => {
@@ -360,7 +328,7 @@ export default function Backtest() {
     await fetch('/api/strategies', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify([...list, ...markers]) })
   }
   const newStrategy = (tpl?: Strategy) => {
-    setS(clone(tpl || BLANK)); setRes(null); setErr(''); setOpen(null)
+    setS(withCases(clone(tpl || BLANK))); setCaseIx(0); setRes(null); setErr(''); setOpen(null)
   }
   const save = async () => {
     if (!s.name.trim()) { setErr('Enter a Run Name to save the strategy'); return }
@@ -371,8 +339,10 @@ export default function Backtest() {
 
   const run = async () => {
     setErr(''); setRes(null); setOpen(null)
-    if (!s.legs.length) { setErr('Add at least one leg'); return }
-    if (s.type === 'indicator' && !s.entry.length) { setErr('Add at least one entry condition'); return }
+    const cs0 = withCases(s).cases || []
+    if (!cs0.length || cs0.some((c) => !c.legs.length)) { setErr('Every case needs at least one leg'); return }
+    if (s.type === 'indicator' && cs0.some((c) => !c.entry.length)) { setErr('Every case needs an Entry When condition'); return }
+    const payload = { ...s, cases: s.type === 'time' ? [{ ...cs0[0], dir: 'time' }] : cs0 }
     setRunning(true)
     const all = { days: [] as any[], trades: [] as any[], warnings: [] as string[] }
     const chunks = monthChunks(from, to)
@@ -381,7 +351,7 @@ export default function Backtest() {
     try {
       for (let i = 0; i < chunks.length; i++) {
         setProgress(`Backtesting ${chunks[i][0].slice(0, 7)} (${i + 1}/${chunks.length})…`)
-        const r = await fetch('/api/backtest', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ strategy: { ...s, _state: state }, start: chunks[i][0], end: chunks[i][1] }) })
+        const r = await fetch('/api/backtest', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ strategy: { ...payload, _state: state }, start: chunks[i][0], end: chunks[i][1] }) })
         const j = await r.json()
         if (!r.ok) throw new Error(j.detail || 'Backtest failed')
         state = j.state || null
@@ -411,33 +381,43 @@ export default function Backtest() {
           </section>
     </>
   )
-  const loadSaved = (x: any) => { setS(x.type === 'positional' ? clone(x) : { ...clone(BLANK), ...clone(x) }); setRes(null) }
+  const loadSaved = (x: any) => { setS(x.type === 'positional' ? clone(x) : withCases({ ...clone(BLANK), cases: undefined, ...clone(x) })); setCaseIx(0); setRes(null) }
   if (s.type === 'positional') {
     return <Positional s={s as unknown as PosStrategy} setS={(x) => setS(x as unknown as Strategy)} header={header} save={save}
       saved={saved} loadSaved={loadSaved} removeSaved={(x) => persist(saved.filter((y) => y.name !== x.name))} />
   }
 
   const isInd = s.type === 'indicator'
-  const allSame = (k: 'sl' | 'tp') => (s.legs.length && s.legs.every((l) => l[k] === s.legs[0][k]) ? (s.legs[0][k] || '') : '')
-  const setAll = (k: 'sl' | 'tp', v: number) => up({ legs: s.legs.map((l) => ({ ...l, [k]: v })) })
-  const setLeg = (i: number, p: Partial<LegCfg>) => up({ legs: s.legs.map((x, j) => (j === i ? { ...x, ...p } : x)) })
-  const used = [...new Set([...s.entry, ...(s.useExit ? s.exit : [])].flatMap((p) => [p.long.lhs, p.long.rhs]).filter((o) => !o.ref && o.type !== 'candle' && o.type !== 'number').map(caption))]
+  const cases: Case[] = s.cases?.length ? s.cases : (withCases(s).cases || [newCase()])
+  const ci = Math.min(caseIx, cases.length - 1)
+  const cs = cases[ci]
+  const feat = s.features || {}
+  const setCases = (list: Case[]) => up({ cases: list })
+  const setCase = (p: Partial<Case>) => setCases(cases.map((c, j) => (j === ci ? { ...c, ...p } : c)))
+  const setLeg = (i: number, p: Partial<LegCfg>) => setCase({ legs: cs.legs.map((x, j) => (j === i ? { ...x, ...p } : x)) })
+  const allLegs = cases.flatMap((c) => c.legs)
+  const allSame = (k: 'sl' | 'tp') => (allLegs.length && allLegs.every((l) => l[k] === allLegs[0][k]) ? (allLegs[0][k] || '') : '')
+  const allUnit = (k: 'slType' | 'tpType') => (allLegs.every((l) => (l[k] || 'pct') === (allLegs[0]?.[k] || 'pct')) ? allLegs[0]?.[k] || 'pct' : 'pct')
+  const setAll = (p: Partial<LegCfg>) => setCases(cases.map((c) => ({ ...c, legs: c.legs.map((l) => ({ ...l, ...p })) })))
   const inds = s.indicators || []
   const mapOps = (f: (o: Operand) => Operand) => {
     const c = (x: Cond): Cond => ({ ...x, lhs: f(x.lhs), rhs: f(x.rhs) })
-    const pr = (ps: Pair[]) => ps.map((p) => ({ long: c(p.long), short: c(p.short) }))
-    return { entry: pr(s.entry), exit: pr(s.exit) }
+    return { cases: cases.map((k) => ({ ...k, entry: k.entry.map(c), exit: k.exit.map(c) })) }
   }
+  const used = [...new Set(cases.flatMap((c) => [...c.entry, ...(c.useExit ? c.exit : [])]).flatMap((x) => [x.lhs, x.rhs])
+    .filter((o) => !o.ref && !['candle', 'number', 'time', 'dow', 'dte'].includes(o.type)).map(caption))]
   const saveInd = (i: Ind) => {
     const old = indModal && indModal !== 'new' ? indModal.name : null
     const list = old ? inds.map((x) => (x.name === old ? i : x)) : [...inds, i]
     // every condition that uses this indicator follows the new settings (and the new name)
-    up({ indicators: list, ...(old ? mapOps((o) => (o.ref === old ? toOperand(i) : o)) : {}) })
+    up({ indicators: list, ...(old ? mapOps((o) => (o.ref === old ? toOperand(i, o.out) : o)) : {}) })
     setIndModal(null)
   }
   const delInd = (name: string) => up({ indicators: inds.filter((x) => x.name !== name), ...mapOps((o) => (o.ref === name ? { ...o, ref: undefined } : o)) })
-  const condText = (pairs: Pair[], side: 'long' | 'short') => pairs.map((p) => `${p[side].lhs.ref || caption(p[side].lhs)} ${OPS[p[side].op]} ${p[side].rhs.ref || caption(p[side].rhs)}`).join(` ${s.join} `)
   const ts = s.trendStop || TS_OFF
+  const indParams = (i: Ind) => (DEF_BY_ID[i.type]?.params || []).map((p) => <span key={p.k}>{p.label} : <b>{String(i[p.k] ?? p.def)}</b></span>)
+  const strikeVal = (m: string) => (m.startsWith('PREMIUM') ? 100 : m.startsWith('DELTA') ? 50 : m === 'STRIKE' ? (s.index === 'NIFTY' ? 24000 : 52000) : 0)
+  const unitSel = (v: Unit | undefined, set: (u: Unit) => void) => <select className="unitsel" value={v || 'pct'} onChange={(e) => set(e.target.value as Unit)}>{UNITS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
   if (showRes) {
     return (
       <RunPage name={s.name} folder={s.folder} from={from} to={to} running={running} done={prog[0]} total={prog[1]} err={err} onBack={closeRes}>
@@ -449,6 +429,8 @@ export default function Backtest() {
     <IndCtx.Provider value={inds}>
     <div className="q">
       {indModal && <IndicatorModal init={indModal === 'new' ? null : indModal} names={inds.map((x) => x.name)} interval={s.interval} onSave={saveInd} onClose={() => setIndModal(null)} />}
+      {sig && <SignalModal title={sig === 'entry' ? 'Entry When' : 'Exit When'} init={sig === 'entry' ? cs.entry : cs.exit}
+        onSave={(c) => { setCase(sig === 'entry' ? { entry: c } : { exit: c, useExit: c.length > 0 }); setSig(null) }} onClose={() => setSig(null)} />}
       <div className="crumbs">HOME <span>›</span> STRATEGIES <span>›</span> <b>{s.name ? s.name.toUpperCase() : 'NEW'}</b></div>
       <div className="bltoggle"><button className="on">Backtest</button><button disabled title="Live trading is not available in AlgoSim">Live</button></div>
 
@@ -477,96 +459,122 @@ export default function Backtest() {
           <div className="indrow">
             <b>Current Candle</b>
             <span>Name : <b>Current</b></span>
-            <span>Candle Interval : <select value={s.interval} onChange={(e) => up({ interval: e.target.value })}>{INTERVALS.map((v) => <option key={v} value={v}>{v.replace('m', ' Minutes').replace('1h', '1 Hour').replace(/^1 Minutes/, '1 Minute')}</option>)}</select></span>
+            <span>Candle Interval : <select value={s.interval} onChange={(e) => up({ interval: e.target.value })}>{INTERVALS.map((v) => <option key={v} value={v}>{ivLabel(v).replace(/^./, (c) => c.toUpperCase())}</option>)}</select></span>
             <span>Fields : <i className="fld">{s.index}</i></span>
             <span>Chart Type : <select value={s.chart} onChange={(e) => up({ chart: e.target.value })}><option value="candle">Candle</option><option value="heikin">Heikin Ashi</option></select></span>
           </div>
           {inds.map((i) => (
             <div className="indrow" key={i.name}>
-              <b>{(IND_TYPES.find(([k]) => k === i.type) || ['', i.type])[1]}</b>
+              <b>{(DEF_BY_ID[i.type]?.label || i.type).split(' (')[0]}</b>
               <span>Name : <b>{i.name}</b></span>
-              {i.period != null && <span>Period : <b>{i.period}</b></span>}
-              {i.mult != null && <span>Multiplier : <b>{i.mult}</b></span>}
-              {i.type === 'pivot' && <span>Level : <b>{i.level}</b></span>}
-              {daily(i.type) ? <span>Candle Interval : <b>Daily</b></span> : <span>Candle Interval : <b>{ivLabel(i.interval).replace(/^./, (c) => c.toUpperCase())}</b></span>}
-              {i.field != null && i.type !== 'rsi' && <span>Field : <b>{i.field}</b></span>}
-              {!daily(i.type) && <span>Chart Type : <b>{i.chart === 'heikin' ? 'Heikin Ashi' : 'Candle'}</b></span>}
+              {indParams(i)}
+              {isDaily(i.type) ? <span>Candle Interval : <b>Daily</b></span> : <span>Candle Interval : <b>{ivLabel(i.interval).replace(/^./, (c) => c.toUpperCase())}</b></span>}
+              {!isDaily(i.type) && <span>Chart Type : <b>{i.chart === 'heikin' ? 'Heikin Ashi' : 'Candle'}</b></span>}
               <span className="fill" />
               <button className="ibtn" title="Delete" onClick={() => delInd(i.name)}>🗑</button>
               <button className="qedit" onClick={() => setIndModal(i)}>✎ Edit</button>
             </div>
           ))}
-          {used.map((u) => <div className="indrow sub" key={u}><b>{u}</b><span className="muted">used in the conditions below</span></div>)}
+          {used.map((u) => <div className="indrow sub" key={u}><b>{u}</b><span className="muted">built into the template's conditions</span></div>)}
           <div className="center"><button className="qbtn" onClick={() => setIndModal('new')}>⊞ Add Indicator</button></div>
-          {inds.length > 0 && <p className="muted small center">Use them in Entry / Exit conditions: pick the indicator by its name under “My indicators”.</p>}
         </div>}
 
         <div className="qsec qfeat">
           <b>Features Enablement :</b>
-          {s.type === 'time' && <label className="qchk"><input type="checkbox" checked={!!s.reenter} onChange={(e) => up({ reenter: e.target.checked })} /> Re-Entry <i title="Re-enter after all legs exit, until max transactions per day">ⓘ</i></label>}
-          {isInd && <label className="qchk"><input type="checkbox" checked={ts.on} onChange={(e) => up({ trendStop: { ...ts, on: e.target.checked } })} /> Trailing Stop Loss (ATR trend) <i title="Turtle-style index stop: tighter of entry − k×ATR and the N-day low; re-enters next day while the trend holds">ⓘ</i></label>}
-          {isInd && <label className="qchk"><input type="checkbox" checked={!!s.confirmSTPivot} onChange={(e) => up({ confirmSTPivot: e.target.checked, confirmCfg: { longLevel: 'R1', shortLevel: 'S1', period: 7, mult: 3, interval: '5m', ...(s.confirmCfg || {}) } })} /> SuperTrend + Pivot confirm <i title="Long only above R1 with SuperTrend up; short only below S1 with SuperTrend down">ⓘ</i></label>}
+          <label className="qchk"><input type="checkbox" checked={!!feat.trail} onChange={(e) => up({ features: { ...feat, trail: e.target.checked } })} /> Trailing Stop Loss <i title="Per leg: for every X move in your favour, move the stop loss by Y">ⓘ</i></label>
+          <label className="qchk"><input type="checkbox" checked={!!feat.reentry} onChange={(e) => up({ features: { ...feat, reentry: e.target.checked } })} /> Re-Entry <i title="Per leg: after SL / TP, enter the same leg again when price comes back to the original entry price">ⓘ</i></label>
+          <label className="qchk"><input type="checkbox" checked={!!feat.reexecute} onChange={(e) => up({ features: { ...feat, reexecute: e.target.checked } })} /> Re-Execute <i title="Per leg: after SL / TP, take the same leg again right away at a freshly picked strike">ⓘ</i></label>
           <span className="fill" />
-          <button className="qmore" onClick={() => setAdv((x) => !x)}>More ▾</button>
+          <div className="qmorewrap">
+            <button className="qmore" onClick={() => setMore((x) => !x)}>More ▾</button>
+            {more && <div className="qmenu" onMouseLeave={() => setMore(false)}>
+              {s.type === 'time' && <label className="qchk"><input type="checkbox" checked={!!s.reenter} onChange={(e) => up({ reenter: e.target.checked })} /> Re-enter strategy after all legs exit</label>}
+              {isInd && <label className="qchk"><input type="checkbox" checked={ts.on} onChange={(e) => { up({ trendStop: { ...ts, on: e.target.checked } }); if (e.target.checked) setAdv(true) }} /> ATR trend stop (Turtle)</label>}
+              {isInd && <label className="qchk"><input type="checkbox" checked={!!s.confirmSTPivot} onChange={(e) => { up({ confirmSTPivot: e.target.checked, confirmCfg: { longLevel: 'R1', shortLevel: 'S1', period: 7, mult: 3, interval: '5m', ...(s.confirmCfg || {}) } }); if (e.target.checked) setAdv(true) }} /> SuperTrend + Pivot confirm</label>}
+              <label className="qchk"><input type="checkbox" checked={!!cs.moveToCost} onChange={(e) => setCase({ moveToCost: e.target.checked })} /> Move SL to cost (this case)</label>
+            </div>}
+          </div>
         </div>
 
         <div className="qsec">
-          <div className="casetabs"><button className="on">Case 1</button></div>
+          <div className="casetabs">
+            {cases.map((c, j) => <button key={j} className={j === ci ? 'on' : ''} onClick={() => setCaseIx(j)}>Case {j + 1}{c.dir && s.type !== 'time' ? <small className={c.dir === 'long' ? 'pos' : 'neg'}> {c.dir}</small> : null}</button>)}
+            {isInd && <>
+              <button className="ctool" title="Copy this case" onClick={() => { setCases([...cases, { ...clone(cs), dir: undefined }]); setCaseIx(cases.length) }}>⧉</button>
+              {cases.length > 1 && <button className="ctool" title="Delete this case" onClick={() => { setCases(cases.filter((_, j) => j !== ci)); setCaseIx(0) }}>🗑</button>}
+              <button className="ctool add" onClick={() => { setCases([...cases, newCase()]); setCaseIx(cases.length) }}>＋ Add Case</button>
+            </>}
+          </div>
           <div className="casebox">
             <div className="when entry">
-              <span className="wl">Entry When <i title="Long / short entry rule on the index">ⓘ</i></span>
-              <span className="wt">{s.type === 'time' ? `At ${s.startTime} every trading day` : s.entry.length ? <><b className="pos">Long:</b> {condText(s.entry, 'long')}<br /><b className="neg">Short:</b> {condText(s.entry, 'short')}</> : 'Is Empty'}</span>
-              {isInd && <button className="qedit" onClick={() => setEditEntry((x) => !x)}>✎ {editEntry ? 'Done' : 'Edit'}</button>}
+              <span className="wl">Entry When <i title="This case's legs open when these conditions are true at a candle close">ⓘ</i></span>
+              <span className="wt">{s.type === 'time' ? `At ${s.startTime} every trading day` : cs.entry.length ? condsText(cs.entry) : 'Is Empty'}</span>
+              {isInd && <button className="qedit" onClick={() => setSig('entry')}>✎ Edit</button>}
             </div>
-            {isInd && editEntry && <div className="wedit"><PairsEdit pairs={s.entry} set={(entry) => up({ entry })} join={s.join} setJoin={(join) => up({ join })} entryWord="Entry" /></div>}
             <div className="when exit">
-              <span className="wl">Exit When <i title="Optional exit rule; otherwise SL / TP / square-off">ⓘ</i></span>
-              <span className="wt">{isInd && s.useExit && s.exit.length ? <><b className="pos">Long:</b> {condText(s.exit, 'long')}<br /><b className="neg">Short:</b> {condText(s.exit, 'short')}</> : `Is Empty — stop-loss / take-profit / square-off at ${s.squareOff}`}</span>
-              {isInd && <button className="qedit" onClick={() => { setEditExit((x) => !x); if (!s.useExit) up({ useExit: true }) }}>✎ {editExit ? 'Done' : 'Edit'}</button>}
+              <span className="wl">Exit When <i title="Optional; otherwise legs close on SL / TP / another case's signal / square-off">ⓘ</i></span>
+              <span className="wt">{isInd && cs.useExit && cs.exit.length ? condsText(cs.exit) : `Is Empty — stop-loss / take-profit / square-off at ${s.squareOff}`}</span>
+              {isInd && <button className="qedit" onClick={() => setSig('exit')}>✎ Edit</button>}
             </div>
-            {isInd && editExit && <div className="wedit">
-              <label className="qchk"><input type="checkbox" checked={s.useExit} onChange={(e) => up({ useExit: e.target.checked })} /> Use exit conditions</label>
-              {s.useExit && <PairsEdit pairs={s.exit} set={(exit) => up({ exit })} entryWord="Exit" />}
-            </div>}
 
             <div className="legtbl">
               <table>
-                <thead><tr><th>Action</th><th>Segment</th><th>Instrument</th><th>Strike</th><th /><th>{isInd ? 'Option (long / short)' : 'Option'}</th><th>Lot</th><th>Action</th><th>Stop Loss %</th><th>Take Profit %</th><th /></tr></thead>
-                <tbody>{s.legs.map((l, i) => {
-                  const fut = isInd ? l.optLong === 'FUT' : l.opt === 'FUT'
-                  const ot = (k: 'opt' | 'optLong' | 'optShort') => <div className="cepe">{(['CE', 'PE'] as const).map((o) => <button key={o} className={l[k] === o ? 'on' : ''} onClick={() => setLeg(i, { [k]: o } as any)}>{o}</button>)}</div>
+                <thead><tr><th>Action</th><th>Segment</th><th>Instrument</th><th>Strike</th><th /><th>Type</th><th>Lot</th><th>Buy/Sell</th><th>Stop Loss</th><th>Take Profit</th>
+                  {feat.trail && <th>Trailing SL (X / Y)</th>}{(feat.reentry || feat.reexecute) && <th>Re-Entry / Re-Execute</th>}<th /></tr></thead>
+                <tbody>{cs.legs.map((l, i) => {
+                  const fut = l.opt === 'FUT'
+                  const m = l.strike.mode
                   return (
                     <tr key={i}>
                       <td><span className="legno">Leg {i + 1}</span><select disabled><option>Open</option></select></td>
-                      <td><select value={fut ? 'FUT' : 'OPT'} onChange={(e) => setLeg(i, e.target.value === 'FUT' ? { opt: 'FUT', optLong: 'FUT', optShort: 'FUT' } : { opt: 'CE', optLong: 'CE', optShort: 'PE' })}><option value="OPT">Option</option><option value="FUT">Future</option></select></td>
-                      <td>{fut ? <select disabled><option>Current Month</option></select> : <select value={l.expiry} onChange={(e) => setLeg(i, { expiry: e.target.value })}><option value="WEEKLY">Current Week</option><option value="NEXT_WEEKLY">Next Week</option><option value="MONTHLY">Monthly</option></select>}</td>
-                      <td>{!fut && <select value={l.strike.mode} onChange={(e) => setLeg(i, { strike: { mode: e.target.value, value: e.target.value === 'PREMIUM' ? 100 : 0 } })}><option value="ATM_PT">Spot Based (ATM ± pts)</option><option value="OTM_STEPS">Strikes OTM</option><option value="PREMIUM">Premium ≈ ₹</option></select>}</td>
-                      <td>{!fut && (l.strike.mode === 'ATM_PT'
-                        ? <select value={l.strike.value} onChange={(e) => setLeg(i, { strike: { ...l.strike, value: +e.target.value } })}>{[-500, -400, -300, -200, -100, 0, 100, 200, 300, 400, 500].map((v) => <option key={v} value={v}>{v === 0 ? 'ATM' : `ATM${v > 0 ? '+' : ''}${v}`}</option>)}</select>
-                        : <input className="sm" type="number" value={l.strike.value} onChange={(e) => setLeg(i, { strike: { ...l.strike, value: +e.target.value } })} />)}</td>
-                      <td>{fut ? <span className="muted">FUT</span> : isInd ? <div className="lsopt"><span className="pos">L</span>{ot('optLong')}<span className="neg">S</span>{ot('optShort')}</div> : ot('opt')}</td>
+                      <td><select value={fut ? 'FUT' : 'OPT'} onChange={(e) => setLeg(i, e.target.value === 'FUT' ? { opt: 'FUT' } : { opt: 'CE' })}><option value="OPT">Option</option><option value="FUT">Future</option></select></td>
+                      <td>{fut ? <select disabled><option>Current Month</option></select> : <select value={l.expiry} onChange={(e) => setLeg(i, { expiry: e.target.value })}><option value="WEEKLY">Current Week</option><option value="NEXT_WEEKLY">Next Week</option><option value="MONTHLY">Current Month</option><option value="NEXT_MONTHLY">Next Month</option></select>}</td>
+                      <td>{!fut && <select value={m} onChange={(e) => setLeg(i, { strike: { mode: e.target.value, value: strikeVal(e.target.value) } })}>
+                        <option value="OTM_STEPS">Spot Based</option><option value="ATM_PT">ATM ± Points</option><option value="STRIKE">Strike Price</option>
+                        <option value="PREMIUM">Premium Near</option><option value="PREMIUM_GT">Premium Greater Than</option><option value="PREMIUM_LT">Premium Less Than</option>
+                        <option value="DELTA">Delta Near</option><option value="DELTA_GT">Delta Greater Than</option><option value="DELTA_LT">Delta Less Than</option>
+                      </select>}</td>
+                      <td>{!fut && (m === 'OTM_STEPS'
+                        ? <select value={l.strike.value} onChange={(e) => setLeg(i, { strike: { ...l.strike, value: +e.target.value } })}>{Array.from({ length: 21 }, (_, k) => k - 10).map((v) => <option key={v} value={v}>{v === 0 ? 'ATM' : v < 0 ? `ITM ${-v}` : `OTM ${v}`}</option>)}</select>
+                        : m === 'ATM_PT'
+                          ? <select value={l.strike.value} onChange={(e) => setLeg(i, { strike: { ...l.strike, value: +e.target.value } })}>{[-1000, -500, -400, -300, -200, -100, 0, 100, 200, 300, 400, 500, 1000].map((v) => <option key={v} value={v}>{v === 0 ? 'ATM' : `ATM${v > 0 ? '+' : ''}${v}`}</option>)}</select>
+                          : <input className="sm" type="number" min={0} title={m.startsWith('DELTA') ? 'Delta 0 – 100' : m.startsWith('PREMIUM') ? 'Premium ₹' : 'Strike'} value={l.strike.value} onChange={(e) => setLeg(i, { strike: { ...l.strike, value: +e.target.value } })} />)}</td>
+                      <td>{fut ? <span className="muted">FUT</span> : <div className="cepe">{(['CE', 'PE'] as const).map((o) => <button key={o} className={l.opt === o ? 'on' : ''} onClick={() => setLeg(i, { opt: o })}>{o}</button>)}</div>}</td>
                       <td><input className="sm" type="number" min={1} value={l.lots} onChange={(e) => setLeg(i, { lots: Math.max(1, +e.target.value) })} /></td>
                       <td><button className={`bsx ${l.side === 'BUY' ? 'buy' : 'sell'}`} onClick={() => setLeg(i, { side: l.side === 'BUY' ? 'SELL' : 'BUY' })}>{l.side === 'BUY' ? 'Buy' : 'Sell'}</button></td>
-                      <td><input className="sm" type="number" min={0} value={l.sl || ''} placeholder="%" onChange={(e) => setLeg(i, { sl: +e.target.value })} /></td>
-                      <td><input className="sm" type="number" min={0} value={l.tp || ''} placeholder="%" onChange={(e) => setLeg(i, { tp: +e.target.value })} /></td>
-                      <td className="nowrap"><button className="ico" title="Duplicate" onClick={() => up({ legs: [...s.legs, clone(l)] })}>⧉</button><button className="ico del" title="Delete" onClick={() => up({ legs: s.legs.filter((_, j) => j !== i) })}>🗑</button></td>
+                      <td><div className="vu">{unitSel(l.slType, (u) => setLeg(i, { slType: u }))}<input className="sm" type="number" min={0} value={l.sl || ''} placeholder="off" onChange={(e) => setLeg(i, { sl: +e.target.value })} /></div></td>
+                      <td><div className="vu">{unitSel(l.tpType, (u) => setLeg(i, { tpType: u }))}<input className="sm" type="number" min={0} value={l.tp || ''} placeholder="off" onChange={(e) => setLeg(i, { tp: +e.target.value })} /></div></td>
+                      {feat.trail && <td><div className="vu"><input className="sm" type="number" min={0} placeholder="X" value={l.trail?.x || ''} onChange={(e) => setLeg(i, { trail: { x: +e.target.value, y: l.trail?.y || 0 } })} /><input className="sm" type="number" min={0} placeholder="Y" value={l.trail?.y || ''} onChange={(e) => setLeg(i, { trail: { x: l.trail?.x || 0, y: +e.target.value } })} /></div></td>}
+                      {(feat.reentry || feat.reexecute) && <td><div className="vu">
+                        <select value={l.reType || ''} onChange={(e) => setLeg(i, { reType: e.target.value as any, reCount: e.target.value ? l.reCount || 1 : 0 })}>
+                          <option value="">Off</option>{feat.reentry && <option value="reentry">Re-Entry</option>}{feat.reexecute && <option value="reexecute">Re-Execute</option>}
+                        </select>
+                        {l.reType && <select value={l.reCount || 1} onChange={(e) => setLeg(i, { reCount: +e.target.value })}>{[1, 2, 3, 4, 5].map((n) => <option key={n} value={n}>{n}×</option>)}</select>}
+                      </div></td>}
+                      <td className="nowrap"><button className="ico" title="Copy leg" onClick={() => setCase({ legs: [...cs.legs, clone(l)] })}>⧉</button><button className="ico del" title="Delete" onClick={() => setCase({ legs: cs.legs.filter((_, j) => j !== i) })}>🗑</button></td>
                     </tr>)
                 })}</tbody>
               </table>
             </div>
-            {s.index === 'BANKNIFTY' && <p className="muted small">BANKNIFTY has monthly expiries only: “Current Week” = current month, “Next Week” = next month.</p>}
-            <div className="right"><button className="qbtn" onClick={() => up({ legs: [...s.legs, newLeg()] })}>⊞ Add Leg</button></div>
+            {feat.trail && <p className="muted small">Trailing SL: for every X (in the SL unit) the leg moves in your favour, the stop loss moves Y.</p>}
+            {s.index === 'BANKNIFTY' && <p className="muted small">BANKNIFTY has monthly expiries only since Nov 2024: “Current Week” = current month there.</p>}
+            <div className="legfoot">
+              <label className="qchk"><input type="checkbox" checked={!!cs.moveToCost} onChange={(e) => setCase({ moveToCost: e.target.checked })} /> Move to Cost <i title="When one leg hits its stop loss, move the other legs' stop loss to their entry price">ⓘ</i></label>
+              <span className="fill" />
+              <button className="qbtn" onClick={() => setCase({ legs: [...cs.legs, freshLeg()] })}>⊞ Add Leg</button>
+            </div>
           </div>
         </div>
 
-        {adv && isInd && <div className="qsec">
-          <h5>Advanced</h5>
+        {adv && <div className="qsec">
+          <h5>Advanced Options</h5>
           <div className="lgrid">
-            <label>Transaction type<div className="seg">
-              {[['both', 'Both side'], ['long', 'Only long'], ['short', 'Only short']].map(([k, l]) => <button key={k} className={s.transaction === k ? 'onb' : ''} onClick={() => up({ transaction: k })}>{l}</button>)}
+            <label>Re-Entry / Re-Execute timing<div className="seg">
+              {([['next', 'Next Minute Start'], ['immediate', 'Immediate'], ['delay', 'Delay By']] as const).map(([k, l]) => <button key={k} className={(s.reTiming || 'next') === k ? 'onb' : ''} onClick={() => up({ reTiming: k })}>{l}</button>)}
             </div></label>
+            {s.reTiming === 'delay' && <label>Delay (minutes)<input type="number" min={1} value={s.reDelay || 1} onChange={(e) => up({ reDelay: Math.max(1, +e.target.value) })} /></label>}
           </div>
-          {s.confirmSTPivot && (() => {
+          {s.confirmSTPivot && isInd && (() => {
             const cc = { longLevel: 'R1', shortLevel: 'S1', ...(s.confirmCfg || { period: 7, mult: 3, interval: '5m' }) }
             const setC = (p: Partial<typeof cc>) => up({ confirmCfg: { ...cc, ...p } })
             return <div className="lgrid">
@@ -577,7 +585,7 @@ export default function Backtest() {
               <label>Short below<select value={cc.shortLevel} onChange={(e) => setC({ shortLevel: e.target.value })}>{PIV_LEVELS.map((x) => <option key={x}>{x}</option>)}</select></label>
             </div>
           })()}
-          {ts.on && (() => {
+          {ts.on && isInd && (() => {
             const z = s.sizing || SZ_FIXED
             const setT = (p: Partial<typeof ts>) => up({ trendStop: { ...ts, ...p } })
             const setZ = (p: Partial<typeof z>) => up({ sizing: { ...z, ...p } })
@@ -597,9 +605,9 @@ export default function Backtest() {
 
         <div className="qsec qtargets">
           <div>
-            <h5>Transaction Targets <i title="Per leg, % of that leg's entry premium (applies to every leg)">ⓘ</i></h5>
-            <div className="trow"><span>Stop Loss</span><div className="unit"><b>%</b></div><input type="number" min={0} value={allSame('sl')} placeholder="off" onChange={(e) => setAll('sl', +e.target.value)} /></div>
-            <div className="trow"><span>Take Profit</span><div className="unit"><b>%</b></div><input type="number" min={0} value={allSame('tp')} placeholder="off" onChange={(e) => setAll('tp', +e.target.value)} /></div>
+            <h5>Transaction Targets <i title="Sets this stop loss / take profit on every leg of every case">ⓘ</i></h5>
+            <div className="trow"><span>Stop Loss</span>{unitSel(allUnit('slType'), (u) => setAll({ slType: u }))}<input type="number" min={0} value={allSame('sl')} placeholder="off" onChange={(e) => setAll({ sl: +e.target.value })} /></div>
+            <div className="trow"><span>Take Profit</span>{unitSel(allUnit('tpType'), (u) => setAll({ tpType: u }))}<input type="number" min={0} value={allSame('tp')} placeholder="off" onChange={(e) => setAll({ tp: +e.target.value })} /></div>
           </div>
           <div>
             <h5>Daily Targets <i title="Close everything for the day when the day's P&L reaches this">ⓘ</i></h5>
@@ -624,7 +632,7 @@ export default function Backtest() {
         <button className="qsave" onClick={save}>Save</button>
         <button className="qsubmit" disabled={running} onClick={run}>{running ? progress || 'Running…' : 'Submit'}</button>
       </div>
-      <p className="muted small qnote">Signals: index 1-min data → {s.interval} candles. Fills: the real contract's price when the signal candle closes. SL/TP checked every minute. Margin = SPAN + exposure (calibrated to Upstox).</p>
+      <p className="muted small qnote">Signals: index 1-min data → {s.interval} candles (each indicator can use its own interval). Fills: the real contract's price when the signal candle closes. SL/TP checked every minute. Margin = SPAN + exposure (calibrated to Upstox).</p>
 
     </div>
     </IndCtx.Provider>
