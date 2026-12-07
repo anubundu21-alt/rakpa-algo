@@ -94,6 +94,7 @@ function Simulator({ me }: { me: any }) {
   const [index, setIndex] = useState('NIFTY')
   const [days, setDays] = useState<string[]>([])
   const [ts, setTs] = useState<string>('')
+  const autoDay = useRef('') // day the page opened on by itself (not picked by the user)
   const [expiry, setExpiry] = useState<string | null>(null)
   const [st, setSt] = useState<SimState | null>(null)
   const [quotes, setQuotes] = useState<Record<string, Quote>>({})
@@ -135,7 +136,18 @@ function Simulator({ me }: { me: any }) {
   // ---- trading days
   useEffect(() => {
     const ck = `algosim.days.${index}`
-    const use = (d: string[]) => { if (!d.length) return; setDays(d); setTs((cur) => cur || `${openDay(d)}T09:15`) }
+    // open on the latest prices (end of the latest closed day, i.e. the closing prices the broker shows);
+    // a newer day list (cached list first, then the server's) moves the view along until the user picks a time
+    const use = (d: string[]) => {
+      if (!d.length) return
+      setDays(d)
+      const want = `${openDay(d)}T15:59`
+      setTs((cur) => {
+        if (cur && !(cur.slice(0, 10) === autoDay.current && want.slice(0, 10) > autoDay.current)) return cur
+        autoDay.current = want.slice(0, 10)
+        return want
+      })
+    }
     try { use(JSON.parse(localStorage.getItem(ck) || '[]')) } catch { /* ignore */ }
     fetch(`/api/days?index=${index}`).then(async (r) => {
       if (r.status === 401) { const j = await r.json().catch(() => ({})); if (j.error === 'needauth') { localStorage.removeItem('algosim.me'); location.reload() } else setErr(j.detail || 'Data not available'); return }
@@ -236,7 +248,8 @@ function Simulator({ me }: { me: any }) {
   const applyTemplate = (t: Template) => {
     if (!st) return
     const strikes = st.chain.map((r) => r.strike)
-    const atm = strikes.reduce((a, b) => (Math.abs(b - st.spot) < Math.abs(a - st.spot) ? b : a), strikes[0])
+    const fwd = st.F || st.spot // ATM = strike nearest the forward (delta ~0.50), as brokers / futures-based chains show
+    const atm = strikes.reduce((a, b) => (Math.abs(b - fwd) < Math.abs(a - fwd) ? b : a), strikes[0])
     const ei = st.expiries.indexOf(st.expiry)
     const next = st.expiries[ei + 1] || st.expiry
     const newLegs: Leg[] = t.legs.map((tl) => {
@@ -500,7 +513,8 @@ function Simulator({ me }: { me: any }) {
 function Chain({ st, onAdd, greeks }: { st: SimState; onAdd: (s: 'B' | 'S', t: 'CE' | 'PE', k: number) => void; greeks: boolean }) {
   const ref = useRef<HTMLDivElement>(null)
   const maxOI = Math.max(1, ...st.chain.flatMap((r) => [r.ce?.oi || 0, r.pe?.oi || 0]))
-  const atm = st.chain.reduce((a, b) => (Math.abs(b.strike - st.spot) < Math.abs(a.strike - st.spot) ? b : a), st.chain[0])?.strike
+  const fwd = st.F || st.spot // ATM = strike nearest the forward (delta ~0.50)
+  const atm = st.chain.reduce((a, b) => (Math.abs(b.strike - fwd) < Math.abs(a.strike - fwd) ? b : a), st.chain[0])?.strike
   useEffect(() => {
     ref.current?.querySelector('.atm')?.scrollIntoView({ block: 'center' })
   }, [st.expiry, st.day, st.chain.length])
