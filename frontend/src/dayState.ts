@@ -23,7 +23,7 @@ const settles = new Map<string, Promise<number | null>>()
 export class DayError extends Error { code: string; constructor(m: string, code: string) { super(m); this.code = code } }
 
 export function loadDay(und: string, day: string, expiry?: string | null): Promise<DayFile> {
-  const url = `/api/day?index=${und}&date=${day}${expiry ? `&expiry=${expiry}` : ''}`
+  const url = `/api/day?v=2&index=${und}&date=${day}${expiry ? `&expiry=${expiry}` : ''}` // v: day-file format (busts year-long browser/CDN caches)
   let p = files.get(url)
   if (!p) {
     p = fetch(url).then(async (r) => {
@@ -39,7 +39,7 @@ export function loadDay(und: string, day: string, expiry?: string | null): Promi
     files.set(url, p)
     if (files.size > 60) files.delete(files.keys().next().value as string)
     // the same file is also reachable by its explicit expiry
-    if (!expiry) p.then((f) => { const u2 = `/api/day?index=${und}&date=${day}&expiry=${f.expiry}`; if (!files.has(u2)) files.set(u2, p!) }).catch(() => {})
+    if (!expiry) p.then((f) => { const u2 = `/api/day?v=2&index=${und}&date=${day}&expiry=${f.expiry}`; if (!files.has(u2)) files.set(u2, p!) }).catch(() => {})
   }
   return p
 }
