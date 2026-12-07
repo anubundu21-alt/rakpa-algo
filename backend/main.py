@@ -94,7 +94,12 @@ async def _require_login(request: Request, call_next):
         return JSONResponse({"error": "needauth", "detail": "Please sign in"}, status_code=401)
     if p in ("/login", "/callback", "/api/backfill") and not is_admin(user):
         return JSONResponse({"error": "forbidden", "detail": "Admins only"}, status_code=403)
-    return await call_next(request)
+    resp = await call_next(request)
+    if p.startswith("/api/"):  # never let the shared CDN keep signed-in data (cache hits skip this check)
+        resp.headers["CDN-Cache-Control"] = resp.headers["Vercel-CDN-Cache-Control"] = "no-store"
+        if "public" in resp.headers.get("Cache-Control", ""):
+            resp.headers["Cache-Control"] = resp.headers["Cache-Control"].replace("public", "private")
+    return resp
 
 
 class AuthReq(BaseModel):
@@ -532,12 +537,14 @@ def day_file(index: str = "NIFTY", date: str = "", expiry: str | None = None):
     except LookupError as e:
         return JSONResponse({"error": "nodata", "detail": str(e)}, status_code=404)
     headers = {"Content-Encoding": "gzip", "X-Expiry": exp}
+    # private: only the signed-in user's browser may cache it. A shared (CDN) cache would hand the file to
+    # anyone, because cached responses never reach the sign-in check. Closed days come from R2 (fast).
+    no_cdn = "no-store"
+    headers["CDN-Cache-Control"] = headers["Vercel-CDN-Cache-Control"] = no_cdn
     if complete:
-        headers["Cache-Control"] = "public, max-age=31536000, immutable"
-        headers["CDN-Cache-Control"] = headers["Vercel-CDN-Cache-Control"] = "max-age=31536000"
-    else:  # today / still filling: shared for 1 min, stale copy served instantly while it refreshes
-        headers["Cache-Control"] = "public, max-age=0, must-revalidate"
-        headers["CDN-Cache-Control"] = headers["Vercel-CDN-Cache-Control"] = "max-age=60, stale-while-revalidate=600"
+        headers["Cache-Control"] = "private, max-age=31536000, immutable"
+    else:  # today / still filling
+        headers["Cache-Control"] = "private, no-cache"
     return Response(content=data, media_type="application/json", headers=headers)
 
 
@@ -547,7 +554,8 @@ def settle_price(index: str = "NIFTY", expiry: str = ""):
     v = DF.settle(index, expiry)
     if v is None:
         return JSONResponse({"error": "nodata"}, status_code=404)
-    return JSONResponse({"settle": v}, headers={"Cache-Control": "public, max-age=31536000, immutable"})
+    return JSONResponse({"settle": v}, headers={"Cache-Control": "private, max-age=31536000, immutable",
+                                                "CDN-Cache-Control": "no-store", "Vercel-CDN-Cache-Control": "no-store"})
 
 
 def _strategies_path(user: str) -> str:
