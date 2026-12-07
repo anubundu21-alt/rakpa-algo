@@ -39,7 +39,7 @@ let nextId = 1
 function openDay(d: string[]): string {
   const now = new Date(Date.now() + 5.5 * 3600e3) // IST
   const today = now.toISOString().slice(0, 10)
-  const closed = now.getUTCHours() * 60 + now.getUTCMinutes() >= 15 * 60 + 40
+  const closed = now.getUTCHours() * 60 + now.getUTCMinutes() >= 15 * 60 + 50
   const past = d.filter((x) => x < today || (x === today && closed))
   return past.length ? past[past.length - 1] : d[d.length - 1]
 }
@@ -215,7 +215,7 @@ function Simulator({ me }: { me: any }) {
   // ---- autoplay
   useEffect(() => {
     if (!playing || loading || !ts) return
-    if (toMin(ts) >= EOD) { setPlaying(false); return }
+    if (toMin(ts) >= (st?.endMin ?? EOD)) { setPlaying(false); return }
     const t = setTimeout(() => move(SPEEDS[speed].step), SPEEDS[speed].ms)
     return () => clearTimeout(t)
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -380,7 +380,7 @@ function Simulator({ me }: { me: any }) {
               const d = i === -1 ? days[days.length - 1] : i === 0 ? days[0] : days.includes(v) ? v : days[i - 1]
               setLive(false); setTs(`${d}${ts.slice(10) || 'T09:15'}`)
             }} />
-          <input type="time" aria-label="Time" min="09:15" max="15:29" step={60} value={(live && st ? st.ts : ts).slice(11, 16)}
+          <input type="time" aria-label="Time" min="09:15" max="15:59" step={60} value={(live && st ? st.ts : ts).slice(11, 16)}
             onChange={(e) => { const v = e.target.value; if (v) { setLive(false); setTs(withMin(ts, +v.slice(0, 2) * 60 + +v.slice(3, 5))) } }} />
         </div>
         <button onClick={() => move(1)}>+1m</button>

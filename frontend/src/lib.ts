@@ -10,7 +10,7 @@ export type SimState = {
   ts: string; day: string; spot: number; vix: number | null
   fut: { expiry: string; price: number } | null
   expiries: string[]; expiry: string; F: number; T: number; lot: number; step: number
-  chain: Row[]; legs: Quote[]; source?: string
+  chain: Row[]; legs: Quote[]; source?: string; endMin?: number
 }
 export type Leg = {
   id: number; side: 'B' | 'S'; lots: number; expiry: string; strike: number; type: 'CE' | 'PE'
@@ -194,7 +194,7 @@ export function thumbPayoff(t: Template) {
 
 // ---------------------------------------------------------------- time helpers
 export const SOD = 9 * 60 + 15
-export const EOD = 15 * 60 + 29
+export const EOD = 15 * 60 + 59 // latest possible; each day's real end comes with its data (SimState.endMin)
 export const toMin = (ts: string) => +ts.slice(11, 13) * 60 + +ts.slice(14, 16)
 export const withMin = (ts: string, m: number) => {
   const c = Math.min(Math.max(m, SOD), EOD)

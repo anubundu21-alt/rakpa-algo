@@ -199,7 +199,7 @@ def parse_ts(s: str, und: str):
     ds = dt.date().isoformat()
     i = bisect.bisect_right(days, ds) - 1
     d = date.fromisoformat(days[max(i, 0)])
-    mins = min(max(dt.hour * 60 + dt.minute, 9 * 60 + 15), 15 * 60 + 29)
+    mins = min(max(dt.hour * 60 + dt.minute, 9 * 60 + 15), 15 * 60 + 59)
     hh, mm = divmod(mins, 60)
     return d, D.ist_ts(d, hh, mm), f"{d.isoformat()}T{hh:02d}:{mm:02d}"
 

@@ -10,7 +10,7 @@ export type DayFile = {
   idx: (number | null)[]; idxPrev: [number, number] | null
   vix: (number | null)[]; vixPrev: [number, number] | null
   fut: { expiry: string; c: (number | null)[]; prev: [number, number] | null } | null
-  k: Contract[]; complete: boolean
+  k: Contract[]; complete: boolean; end?: number
 }
 export type LegReq = { expiry: string; strike: number; type: 'CE' | 'PE' }
 
@@ -183,16 +183,16 @@ function strikeStep(strikes: number[], spot: number) {
 }
 
 // ---------------------------------------------------------------- state
-export function minuteOf(ts: string) {
-  const m = +ts.slice(11, 13) * 60 + +ts.slice(14, 16)
-  return Math.min(Math.max(m, 9 * 60 + 15), 15 * 60 + 29) - (9 * 60 + 15)
+export function minuteOf(ts: string, end = 374) {
+  const m = +ts.slice(11, 13) * 60 + +ts.slice(14, 16) - (9 * 60 + 15)
+  return Math.min(Math.max(m, 0), end) // end = last minute with F&O trades that day (15:39 / 15:44 since Aug 2026)
 }
 
 /** Simulator state at ts (YYYY-MM-DDTHH:MM) — same output shape as POST /api/state. */
 export async function dayState(und: string, ts: string, expiry: string | null, legs: LegReq[], width: number): Promise<SimState> {
   const day = ts.slice(0, 10)
   const f = await loadDay(und, day, expiry && expiry >= day ? expiry : null)
-  const m = minuteOf(ts)
+  const m = minuteOf(ts, f.end ?? 374)
   const t = f.t0 + m * 60
   const hh = Math.floor((m + 555) / 60), mm = (m + 555) % 60
   const tsn = `${day}T${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`
@@ -278,5 +278,6 @@ export async function dayState(und: string, ts: string, expiry: string | null, l
     ts: tsn, day, spot, vix, fut, expiries: f.expiries, expiry: f.expiry, F, T, lot: sel[0] ? f.lot : f.lot,
     step: strikeStep(strikes, spot), chain, legs: legsOut, totalStrikes: strikes.length,
     source: '1-minute exchange data (close of minute); IV & Greeks calculated (Black-76)',
+    endMin: 555 + (f.end ?? 374),
   } as SimState
 }

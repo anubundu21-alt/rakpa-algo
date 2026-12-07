@@ -298,7 +298,8 @@ def parse_candle_ts(s: str) -> int:
 
 def day_closed(d: date) -> bool:
     now = datetime.now(IST)
-    return d < now.date() or (d == now.date() and now.hour * 60 + now.minute >= 15 * 60 + 40)
+    # F&O trades until ~15:45 now (index stops at 15:30): a day counts as closed (cacheable) from 15:50
+    return d < now.date() or (d == now.date() and now.hour * 60 + now.minute >= 15 * 60 + 50)
 
 
 # ---------------------------------------------------------------- instruments
@@ -534,6 +535,15 @@ def _store(key: str, candles: list, days: list[str]) -> None:
             _dirty.setdefault(("idx", key), set()).update(months)
 
 
+def _has_lookback(key: str, d: date) -> bool:
+    """True if a price before day d (up to 6 days back) is already cached for this key."""
+    if _is_fo(key):
+        return any(_day_rows(key, (d - timedelta(days=b)).isoformat()) for b in range(1, 7))
+    with _lock:
+        return _db.execute("SELECT 1 FROM candles WHERE key=? AND ts<? AND ts>=? LIMIT 1",
+                           (key, ist_ts(d, 0, 0), ist_ts(d, 0, 0) - 6 * 86400)).fetchone() is not None
+
+
 def _fetch(key: str, d: date, expired: bool, last: date | None) -> None:
     """Fetch 1-min candles for key from day d up to ~4 weeks ahead (cached)."""
     if "|DHAN:" in key:  # older contracts exist only in R2 (dhan.py); nothing to ask Upstox
@@ -545,6 +555,8 @@ def _fetch(key: str, d: date, expired: bool, last: date | None) -> None:
     d = d - timedelta(days=7)  # include previous days so illiquid strikes have a last price
     candles: list = []
     hist_end = end if end < today else today - timedelta(days=1)
+    if not expired and mark_from == today and _has_lookback(key, today):
+        hist_end = d - timedelta(days=1)  # previous days already cached (from R2): one intraday call is enough
     if expired:
         candles = (api(f"/v2/expired-instruments/historical-candle/{key}/1minute/{end}/{d}") or {}).get("candles", [])
     else:
